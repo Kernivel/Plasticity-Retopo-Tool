@@ -61,10 +61,8 @@ class Generator:
         span_settings: dict[str, Any],
         bvh: "BVHTree | None" = None,
     ) -> GenerationResult:
-        """sides: list of vertex-index lists (one per patch side, walking the
-        boundary in order, consecutive sides sharing their corner vertex).
-        positions: dict vertex_index -> Vector (object space) is expected to
-        already be baked into `sides` by the caller via `resolve_side_points`.
+        """sides: one point-list per patch side (see `default_spans`),
+        consecutive sides sharing their corner point.
         """
         raise NotImplementedError
 

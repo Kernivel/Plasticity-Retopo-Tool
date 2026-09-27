@@ -640,8 +640,8 @@ Two boundary loops does **not** by itself mean Ring: see the band invariant.
   side*, so two loops whose invented corners don't face each other get their
   points paired across a shear instead of straight across the band. That is
   what a chamfer running round a circle showed. Hence
-  `resolve_corners(allow_synthesis=...)`, passed `num_loops == 1` by
-  `_prepare_patch`; `tests/test_ring_chamfer.py` pins it.
+  `resolve_corners(allow_synthesis=...)`, passed `len(loops) == 1` by
+  `patchprep.prepare_patch`; `tests/test_ring_chamfer.py` pins it.
 - **A boundary with no corner still has a shape, and it is asked first.**
   Neither corner test finds anything on a single closed curve, and without
   `sides.synthesise_corners` such a face has *one* side, `find_generator` has
@@ -890,7 +890,7 @@ Two boundary loops does **not** by itself mean Ring: see the band invariant.
   reproduced at once as long as they agree on the count — and whether they
   agree is exactly what `_honours` checks once the span is resolved. Hence
   `span_u@0` / `span_u@1` and `sidematch.span_base`, which is what every reader
-  of a span key (the winner-to-span loop in `_prepare_patch`, `_honours`) has
+  of a span key (the winner-to-span loop in `_generate_for_face`, `_honours`) has
   to go through. A shared key dropped the second rim's match even when it
   wanted the very same number.
 - **Everything resolves through `<Source>_Retop`.** Rename or re-import the CAD
@@ -1336,7 +1336,7 @@ the vertices: the two patches only coincide if they also divide the *same*
 polyline the same way, and they often don't — a neighbour committed as an n-gon
 put its points where the boundary curves, not at even spacing, so a grid
 resampling evenly to the same count lands between them every time.
-`mesh_build.committed_boundary_points` therefore gathers the neighbours' own
+`mesh_build.committed_boundary_map` therefore gathers the neighbours' own
 committed vertices — once per patch, not once per side, since it walks the
 whole result mesh and a patch with eight sides was walking it eight times per
 hover — and `match_side_to_points` picks out the ones lying along a side. It
@@ -1962,7 +1962,7 @@ own vertex, and every kept point is a genuine CAD boundary vertex.
 The cost: a curvature-selected n-gon side does not line up point-for-point with
 a *grid* neighbour along a shared edge, so only their shared corners weld. Side
 matching buys that back exactly — a matched side is handed the neighbour's own
-vertices — and `ngon_match_neighbours` does it without being asked.
+vertices — and `auto_match_neighbours` does it without being asked.
 
 ## The bridge's panel, inside ours (`bridge.py`)
 
@@ -2030,8 +2030,8 @@ it**: the editing UI, the conflict display, the per-item restore, the
 persistence in the user's preferences. `keymap.py` only *declares* what to
 register; `prefs.py` draws the rows with `rna_keymap_ui.draw_kmi` on the
 addon's preferences page, and the panel's Keybinds tab is a button that opens
-it (`RETOP_OT_open_keymap_prefs`) plus a read-only list of what isn't
-remappable. The same items show up under Preferences > Keymap > Add-ons.
+it (`RETOP_OT_open_keymap_prefs`). The same items show up under
+Preferences > Keymap > Add-ons.
 
 **Who dispatches them differs by scope, and that split is not belt-and-braces.**
 `GLOBAL` actions (isolate, mirror, x-ray) are dispatched by Blender like any
@@ -2104,8 +2104,7 @@ block), and the mirror's **`Alt+X` then `X`/`Y`/`Z`**, a key *sequence*, which
 Blender's keymap cannot express.
 
 **The left click is split, not fixed.** Taking the side under the cursor is
-`retop.pin_side`, two normal bindings differing by a `source` property (plain
-click follows the committed neighbour, `Ctrl` the CAD edge). What stays in
+`retop.pin_side`, a normal binding like any other. What stays in
 `_modal_match` is only the *fallback* — nothing under the cursor, so commit —
 which genuinely depends on the hover; the picker returns `PASS_THROUGH` the
 moment a side is under the cursor and the binding takes it from there. Ctrl+

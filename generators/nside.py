@@ -62,19 +62,6 @@ def _flatten(
     return [((p - origin).dot(u), (p - origin).dot(v)) for p in points]
 
 
-def _inside(point: tuple[float, float], polygon: list[tuple[float, float]]) -> bool:
-    """Plain even-odd ray cast, in the patch's own plane."""
-    x, y = point
-    hit = False
-    j = len(polygon) - 1
-    for i, (xi, yi) in enumerate(polygon):
-        xj, yj = polygon[j]
-        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
-            hit = not hit
-        j = i
-    return hit
-
-
 def _distance_to_outline(point: tuple[float, float],
                          polygon: list[tuple[float, float]]) -> float:
     """Shortest distance from `point` to any segment of the closed `polygon`."""

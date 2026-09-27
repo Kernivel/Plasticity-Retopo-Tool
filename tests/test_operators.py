@@ -16,9 +16,7 @@ sys.path.insert(0, os.path.dirname(_ADDON_DIR))
 
 import math
 
-
 import bpy
-import bmesh
 
 pr = importlib.import_module(os.path.basename(_ADDON_DIR))
 

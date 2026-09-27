@@ -1,4 +1,3 @@
-import json
 import sys
 
 import bpy
@@ -221,8 +220,10 @@ class PatchPreview:
         self.corner_source_ids = corner_source_ids
         self.propagated = propagated  # span keys taken from a committed neighbour
         self.committed = committed  # this patch is already in the result mesh (re-edit)
+
+
 def adopt_side_reference(
-    context: bpy.types.Context, flat_index: int, kind: str | None = None
+    context: bpy.types.Context, flat_index: int
 ) -> sidematch.SideReference | None:
     """Pin side `flat_index` to the vertices it should reproduce.
 
@@ -238,22 +239,18 @@ def adopt_side_reference(
     if not 0 <= flat_index < len(references):
         return None
     reference = references[flat_index]
-
-    if kind is None:
-        kind = sidematch.PIN_NEIGHBOUR
-    if kind == sidematch.PIN_NEIGHBOUR and not reference.available:
+    if not reference.available:
         return None
 
     overrides = sidematch.side_override_map(state)
     current = overrides.get(flat_index)
     if current == sidematch.PIN_EXCLUDED:
-        overrides[flat_index] = kind          # released before: match it again
-    elif current == kind or (current is None and reference.applied
-                             and kind == sidematch.PIN_NEIGHBOUR):
+        overrides[flat_index] = sidematch.PIN_NEIGHBOUR  # released before: match it again
+    elif current == sidematch.PIN_NEIGHBOUR or (current is None and reference.applied):
         # Clicking what is already being matched, however it came to be matched.
         overrides[flat_index] = sidematch.PIN_EXCLUDED
     else:
-        overrides[flat_index] = kind
+        overrides[flat_index] = sidematch.PIN_NEIGHBOUR
     sidematch.store_side_overrides(state, overrides)
     regenerate_active_preview(context)
     return reference
@@ -278,14 +275,11 @@ def _ngon_wanted(
 
 
 def ngon_blocker(
-    state: state_mod.RetopPatchState,
-    mesh: bpy.types.Mesh,
-    face_id: int,
-    num_loops: int | None = None,
+    state: state_mod.RetopPatchState, mesh: bpy.types.Mesh, face_id: int
 ) -> str:
     """Why this patch can't be an n-gon, or "" when it can.
 
-    Only one reason: a face that is not flat. `num_loops` blocks nothing.
+    Only one reason: a face that is not flat. Holes block nothing.
     """
     if not patchprep.patch_is_planar(mesh, face_id, state.ngon_planar_tolerance):
         return "not a flat face"
@@ -445,6 +439,25 @@ def _group_pins(
     return pins
 
 
+def prepare_for_generation(
+    state: "state_mod.RetopPatchState",
+    mesh: bpy.types.Mesh,
+    face_id: int,
+    ngon: bool,
+) -> "patchprep.PreparedPatch | None":
+    """Prepare a patch with the settings generation uses.
+
+    Shared with the commit path, which must split the boundary the same way.
+    """
+    return patchprep.prepare_patch(
+        mesh, face_id, state.corner_angle_threshold,
+        # Typed in state.length_unit.
+        state_mod.to_blender_units(state, state.small_side_tolerance),
+        state.corner_method_ngon if ngon else state.corner_method_spans,
+        # A span generator gets the outer boundary alone.
+        keep_holes=ngon)
+
+
 def _generate_for_face(
     context: bpy.types.Context,
     obj: bpy.types.Object,
@@ -463,16 +476,7 @@ def _generate_for_face(
     blocker = ngon_blocker(state, mesh, face_id) if wants_ngon else ""
     ngon = wants_ngon and not blocker
 
-    def prepare(for_ngon: bool) -> patchprep.PreparedPatch | None:
-        return patchprep.prepare_patch(
-            mesh, face_id, state.corner_angle_threshold,
-            # Typed in state.length_unit.
-            state_mod.to_blender_units(state, state.small_side_tolerance),
-            state.corner_method_ngon if for_ngon else state.corner_method_spans,
-            # A span generator gets the outer boundary alone.
-            keep_holes=for_ngon)
-
-    prepared = prepare(ngon)
+    prepared = prepare_for_generation(state, mesh, face_id, ngon)
     if prepared is None:
         return None
 
@@ -487,7 +491,7 @@ def _generate_for_face(
         else:
             ngon = True
             ring_note = "hole too small for a band -- filled as an n-gon"
-            prepared = prepare(True)
+            prepared = prepare_for_generation(state, mesh, face_id, True)
             if prepared is None:
                 return None
 
@@ -502,7 +506,7 @@ def _generate_for_face(
         else:
             ngon = True
             ring_note = f"{holes} holes -- filled as an n-gon"
-            prepared = prepare(True)
+            prepared = prepare_for_generation(state, mesh, face_id, True)
             if prepared is None:
                 return None
 
@@ -540,7 +544,7 @@ def _generate_for_face(
     if ngon:
         # One count per side: no match can conflict.
         matched, _ = sidematch.apply_side_matches(context, obj, prepared, generator.name,
-                                        winners=winners)
+                                                  winners=winners)
         forced = ngon_forced_segments(state, prepared, matched)
         _remember_ngon_allocation(state, prepared, forced)
         settings = {"ngon_angle": state.ngon_angle, "side_segments": forced}
@@ -1333,9 +1337,6 @@ def session_is_running() -> bool:
     return _SESSION_RUNNING
 
 
-# Re-exported for the panel and the tests. Defined in `constants`.
-TWO_SPAN_GENERATORS = constants.TWO_SPAN_GENERATORS
-
 # Number-row and numpad digits, for typing a span directly.
 DIGIT_KEYS: dict[str, str] = {}
 for _d in range(10):
@@ -1347,7 +1348,7 @@ for _d in range(10):
 def active_span_prop(state: state_mod.RetopPatchState) -> str:
     """The span property the wheel and the digits adjust on the active patch.
     """
-    if state.generator_name in TWO_SPAN_GENERATORS:
+    if state.generator_name in constants.TWO_SPAN_GENERATORS:
         return "span_u" if state.span_axis == 'U' else "span_v"
     return "span"
 
@@ -1440,9 +1441,6 @@ def enter_session_object(
     """
     obj = resolve_session_object(obj)
     state = context.scene.plasticity_retop
-    previous = bpy.data.objects.get(state.session_object_name)
-    if previous is not None and previous is not obj:
-        mesh_build.set_result_highlight(context, previous, False)
 
     mesh_build.ensure_result_object(context, obj)
     # Create the preview here, never on hover: inside the undo step below.
@@ -1457,7 +1455,8 @@ def enter_session_object(
     state.session_active = True
     state.session_object_name = obj.name
     state.session_phase = 'PATCH'
-    mesh_build.set_result_highlight(context, obj, True)
+    # Emphasize this object's retopology, dim the others.
+    mesh_build.refresh_result_appearance(context)
     # Select what was picked, so Blender's own object commands apply to it.
     select_only(context, obj)
     # Pull the new meshes into an active Local View.
@@ -1505,6 +1504,31 @@ def _match_report(
             f"{reference.span} segment(s){conflict}")
 
 
+def phase_status(phase: str) -> str:
+    """The status bar line for a session phase.
+
+    Keys are read from the live keymap, so a remap shows.
+    """
+    key = keymap.describe
+    if phase == 'OBJECT':
+        status = (f"Pick an object   |   Click: enter a Plasticity object   |   "
+                  f"{key('back')}: end session")
+    elif phase == 'PATCH':
+        status = ("Pick a surface   |   Click: choose a patch (an already retopped one to "
+                  f"re-edit it)   |   {key('back')}: leave this object")
+    elif phase == 'ADJUST':
+        status = (f"Adjust spans in the Retop panel   |   {key('commit')}: commit   |   "
+                  f"{key('back')}: discard")
+    elif phase == 'TWEAK':
+        # Blender's own keys, except the way back.
+        status = ("Hand-editing the retopology   |   K: knife   |   Ctrl+R: loop cut   |   "
+                  "J: connect verts   |   G: move (snapped, auto-merge)   |   "
+                  f"{key('end_tweak')}: back to Retop")
+    else:
+        status = ""
+    return f"Retop — {status}"
+
+
 class RETOP_OT_session(bpy.types.Operator):
     bl_idname = "retop.session"
     bl_label = "Start Retop Session"
@@ -1531,19 +1555,12 @@ class RETOP_OT_session(bpy.types.Operator):
     # None until the first mouse move (see _update_cursor).
     _cursor_in_viewport = None
 
-    # phase -> (cursor, status line)
-    _PHASE_UI = {
-        'OBJECT': ('EYEDROPPER',
-                   "Pick an object   |   Click: enter a Plasticity object   |   Esc: end session"),
-        'PATCH': ('PAINT_CROSS',
-                  "Pick a surface   |   Click: choose a patch (an already retopped one to "
-                  "re-edit it)   |   Esc: leave this object"),
-        'ADJUST': ('DEFAULT',
-                   "Adjust spans in the Retop panel   |   Enter: commit   |   Esc: discard"),
-        # The cursor is restored, never set, here (see _apply_phase_ui).
-        'TWEAK': ('DEFAULT',
-                  "Hand-editing the retopology   |   K: knife   |   Ctrl+R: loop cut   |   "
-                  "J: connect verts   |   G: move (snapped, auto-merge)   |   Tab: back to Retop"),
+    # phase -> modal cursor. TWEAK restores it instead (see _apply_phase_ui).
+    _PHASE_CURSOR = {
+        'OBJECT': 'EYEDROPPER',
+        'PATCH': 'PAINT_CROSS',
+        'ADJUST': 'DEFAULT',
+        'TWEAK': 'DEFAULT',
     }
 
     def _leave_for_other_mode(self, context: bpy.types.Context) -> None:
@@ -1571,7 +1588,7 @@ class RETOP_OT_session(bpy.types.Operator):
 
     def _apply_phase_ui(self, context: bpy.types.Context) -> None:
         state = context.scene.plasticity_retop
-        cursor, status = self._PHASE_UI.get(state.session_phase, ('DEFAULT', ""))
+        cursor = self._PHASE_CURSOR.get(state.session_phase, 'DEFAULT')
         # Only over the 3D view: a modal cursor applies to the whole window.
         if context.window and self._cursor_in_viewport is not False:
             if state.session_phase == 'TWEAK':
@@ -1581,7 +1598,7 @@ class RETOP_OT_session(bpy.types.Operator):
             else:
                 context.window.cursor_modal_set(cursor)
         if context.workspace:
-            context.workspace.status_text_set(f"Retop — {status}")
+            context.workspace.status_text_set(phase_status(state.session_phase))
 
     def _update_cursor(
         self, context: bpy.types.Context, over_viewport: bool
@@ -1595,8 +1612,8 @@ class RETOP_OT_session(bpy.types.Operator):
         self._cursor_in_viewport = over_viewport
         if over_viewport:
             state = context.scene.plasticity_retop
-            cursor, _status = self._PHASE_UI.get(state.session_phase, ('DEFAULT', ""))
-            context.window.cursor_modal_set(cursor)
+            context.window.cursor_modal_set(
+                self._PHASE_CURSOR.get(state.session_phase, 'DEFAULT'))
         else:
             context.window.cursor_modal_restore()
 
@@ -2228,15 +2245,9 @@ class RETOP_OT_commit_patch(bpy.types.Operator):
         face_id = state.active_face_id
         replacing = state.editing_committed
 
-        # Re-prepare the patch to register its spans, with the same corner
-        # method as the preview.
+        # Re-prepare the patch to register its spans, exactly as the preview was.
         ngon_committed = state.generator_name == generators.NGON.name
-        prepared = patchprep.prepare_patch(
-            source_obj.data, face_id, state.corner_angle_threshold,
-            state.small_side_tolerance,
-            state.corner_method_ngon if ngon_committed else state.corner_method_spans,
-            # The same loops generation was handed.
-            keep_holes=ngon_committed)
+        prepared = prepare_for_generation(state, source_obj.data, face_id, ngon_committed)
 
         # The face id lets a re-commit replace the patch's previous faces.
         result_obj, error = mesh_build.commit_preview_to_result(context, source_obj, face_id=face_id)
@@ -2764,7 +2775,7 @@ class RETOP_OT_tweak_mesh(bpy.types.Operator):
             return {'CANCELLED'}
         self.report({'INFO'},
                     "Hand-edit: K knife, Ctrl+R loop cut, J connect, G move (snapped), "
-                    "Tab back to Retop")
+                    f"{keymap.describe('end_tweak')} back to Retop")
         return {'FINISHED'}
 
 
@@ -2892,9 +2903,7 @@ class RETOP_OT_mirror(bpy.types.Operator):
             return
         state = context.scene.plasticity_retop
         if state.session_active and session_is_running():
-            _cursor, status = RETOP_OT_session._PHASE_UI.get(
-                state.session_phase, ('DEFAULT', ""))
-            context.workspace.status_text_set(f"Retop — {status}")
+            context.workspace.status_text_set(phase_status(state.session_phase))
         else:
             context.workspace.status_text_set(None)
 
@@ -3080,7 +3089,7 @@ def _perform_reload() -> None:
         version as version_mod,
         constants as constants_mod,
         patch_data as patch_data_mod,
-        sides as sides_mod2,
+        sides as sides_mod,
         geometry as geometry_mod,
         generators as generators_mod,
         cad_display as cad_display_mod,
@@ -3114,7 +3123,7 @@ def _perform_reload() -> None:
     state_mod.unregister()
 
     # Each module is reloaded before whatever imports it.
-    ordered = ([version_mod, constants_mod, patch_data_mod, sides_mod2, geometry_mod]
+    ordered = ([version_mod, constants_mod, patch_data_mod, sides_mod, geometry_mod]
                + generator_modules
                + [generators_mod, cad_display_mod, mesh_build_mod,
                   patchprep_mod, sidematch_mod, keymap_mod, overlay_mod,
@@ -3212,7 +3221,7 @@ class RETOP_OT_toggle_span_axis(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         state = context.scene.plasticity_retop
-        if state.generator_name not in TWO_SPAN_GENERATORS:
+        if state.generator_name not in constants.TWO_SPAN_GENERATORS:
             # Say why nothing happens.
             self.report({'INFO'},
                         f"{state.generator_name or 'This generator'} has a single span: "

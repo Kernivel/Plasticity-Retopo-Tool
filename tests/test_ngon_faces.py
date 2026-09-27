@@ -89,9 +89,6 @@ check("ngon_blocker names the reason",
       pr.operators.ngon_blocker(state, bevel.data, 9))
 check("and says nothing about a flat face",
       pr.operators.ngon_blocker(state, flat.data, 7) == "")
-check("and several holes are no longer a blocker -- generate_holed bridges them",
-      pr.operators.ngon_blocker(state, flat.data, 7, num_loops=3) == "",
-      pr.operators.ngon_blocker(state, flat.data, 7, num_loops=3))
 
 # --- with the mode on, a curved patch silently falls back to a grid ---
 state.ngon_mode = True
@@ -138,8 +135,8 @@ check("the holed face is flat", pr.patchprep.patch_is_planar(holed.data, 5, 5.0)
 prepared = pr.patchprep.prepare_patch(holed.data, 5, 135.0, 0.0, 'BOTH')
 check("it has two boundary loops", prepared.num_loops == 2, prepared.num_loops)
 check("so the pipeline calls it a ring", prepared.is_ring)
-check("and one hole is not a blocker",
-      pr.operators.ngon_blocker(state, holed.data, 5, num_loops=2) == "")
+check("and a hole is not a blocker -- generate_holed bridges it",
+      pr.operators.ngon_blocker(state, holed.data, 5) == "")
 
 result = pr.generators.NGON.generate_holed(prepared.loops_sides, {"ngon_angle": 20.0})
 check("a hole is filled with two n-gons", len(result.faces) == 2, len(result.faces))

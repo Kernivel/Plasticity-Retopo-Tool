@@ -357,7 +357,7 @@ def report(obj, records, resolution):
     state = bpy.context.scene.plasticity_retop
     weld = pr.state.to_blender_units(state, state.boundary_weld_distance)
     topology = topology_report(result_obj, weld)
-    print(f"\n  topology")
+    print("\n  topology")
     print(f"    {topology['verts']} verts, {topology['faces']} faces, "
           f"sizes {topology['sizes']}")
     print(f"    open boundary edges : {topology['open_edges']}")
@@ -367,7 +367,7 @@ def report(obj, records, resolution):
     print(f"    interior poles      : {topology['poles']}")
 
     quality = quality_report(result_obj)
-    print(f"\n  cell quality  (percentiles, then worst)")
+    print("\n  cell quality  (percentiles, then worst)")
     for label, values, unit in (("aspect ratio", quality["aspect"], "x"),
                                 ("skew from ideal", quality["skew"], " deg"),
                                 ("quad warp", quality["warp"], "")):

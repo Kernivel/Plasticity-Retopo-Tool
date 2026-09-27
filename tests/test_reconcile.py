@@ -25,7 +25,6 @@ import sys
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(_ADDON_DIR))
 
-import bmesh
 import bpy
 
 pr = importlib.import_module(os.path.basename(_ADDON_DIR))

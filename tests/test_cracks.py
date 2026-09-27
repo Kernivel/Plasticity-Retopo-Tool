@@ -200,7 +200,7 @@ check("a border only ever hears from its own two patches",
 check("the overlay finds the session's source to scan",
       pr.overlay._crack_source(state) is obj)
 check("and a model extent to size the dashes by",
-      pr.overlay._crack_extent(obj) > 0.0, pr.overlay._crack_extent(obj))
+      pr.mesh_build.bbox_diagonal(obj) > 0.0, pr.mesh_build.bbox_diagonal(obj))
 # The tooltip needs a pointer, and a draw handler has no event to read one
 # from -- the modal leaves it in `overlay.cursor_window`, which is None the
 # moment the pointer leaves the viewport. That is not a failure to report.

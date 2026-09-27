@@ -9,7 +9,6 @@ Sharp edges set by hand are the user's, and re-shading keeps them:
 import os
 import sys
 import importlib
-import math
 
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(_ADDON_DIR))

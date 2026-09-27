@@ -72,15 +72,15 @@ def main() -> None:
         print(f'    "{obj.name}": dict(')
         print(f'        source_tris={len(obj.data.polygons)}, patches={len(records)},')
         print(f'        result_verts={verts}, result_faces={faces},')
-        print(f'        faces=[')
+        print('        faces=[')
         for record in sorted(records, key=lambda r: r["face_id"]):
             gen = f'"{record["generator"]}"' if record["generator"] else "None"
             print(f'            ({record["face_id"]}, {gen}, '
                   f'{record["sides"]}, {record["loops"]}),')
-        print(f'        ],')
+        print('        ],')
         print(f'        max_deviation_pct={dev},{measured}')
         print(f'        open_edges={open_edges},')
-        print(f'    ),')
+        print('    ),')
 
     pr.operators.end_session(context)
 

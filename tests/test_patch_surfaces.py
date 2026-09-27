@@ -283,7 +283,7 @@ state.session_phase = 'PATCH'
 
 overlay.enable()
 try:
-    overlay._draw_points()
+    overlay._draw_lines()
     reached = "no error"
 except SystemError as exc:
     reached = "gpu" if "background mode" in str(exc) else repr(exc)
@@ -310,7 +310,7 @@ check("the same blue, not a second colour",
       overlay.SURFACE_CANDIDATE_COLOR[:3] == overlay.SURFACE_FILL_COLOR[:3])
 
 try:
-    overlay._draw_points()
+    overlay._draw_lines()
     reached = "no error"
 except SystemError as exc:
     reached = "gpu" if "background mode" in str(exc) else repr(exc)
@@ -325,7 +325,7 @@ check("and it draws down to the GPU call with a candidate on screen",
 operators.discard_pending_composite(bpy.context)
 state.surface_hover_face_id = 12
 try:
-    overlay._draw_points()
+    overlay._draw_lines()
     reached = "no error"
 except SystemError as exc:
     reached = "gpu" if "background mode" in str(exc) else repr(exc)

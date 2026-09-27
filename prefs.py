@@ -16,25 +16,6 @@ from . import keymap
 DEV_MARKER_NAME = ".deployed"
 
 
-def _addon_keymap_items() -> list[tuple[bpy.types.KeyMap, bpy.types.KeyMapItem]]:
-    """The addon's registered items, newest registration first in ACTIONS order.
-
-    Read from the registry `operators._register_keymaps` fills, never by idname:
-    two items can share an operator.
-    """
-    keyconfig = bpy.context.window_manager.keyconfigs.addon
-    if keyconfig is None:
-        return []
-    km = keyconfig.keymaps.get('3D View')
-    if km is None:
-        return []
-    pairs = []
-    for action_id in keymap.ACTION_IDS:
-        for kmi in keymap.items_for(action_id):
-            pairs.append((km, kmi))
-    return pairs
-
-
 def developer_mode() -> bool:
     """Whether the addon's own development affordances are shown.
 
@@ -81,7 +62,7 @@ def seed_developer_mode() -> None:
 
 
 def draw_keymap(layout: bpy.types.UILayout) -> None:
-    """The keybind rows. Shared by the preferences page and nothing else yet."""
+    """The keybind rows of the preferences page."""
     import rna_keymap_ui  # Blender ships it; imported lazily, it is UI-only
 
     keyconfig = bpy.context.window_manager.keyconfigs.addon

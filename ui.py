@@ -16,7 +16,6 @@ from . import sidematch
 from . import version
 
 if TYPE_CHECKING:
-    from . import patch_data
     from . import state as state_mod
 
 
@@ -63,7 +62,6 @@ def _draw_session(
             col = box.column(align=True)
             col.label(text=f"Leave {context.mode.replace('_', ' ').title()} to start",
                       icon='INFO')
-            col.enabled = True
         box.operator("retop.session", text="Start Retop Session", icon='PLAY')
         box.label(text="Click an object, then its surfaces", icon='INFO')
         return
@@ -297,7 +295,8 @@ def _draw_active_patch(
         warn = box.column(align=True)
         warn.alert = True
         warn.label(text=f"{state.num_loops} boundary loops — holes ignored", icon='ERROR')
-        warn.label(text="Press N to fill it as an n-gon, holes and all."
+        warn.label(text=f"Press {keymap.describe('ngon_mode')} to fill it as an n-gon, "
+                        "holes and all."
                    if state.ngon_available
                    else f"N-gon would take them, but: {state.ngon_unavailable_reason}")
 
@@ -310,7 +309,9 @@ def _draw_active_patch(
             info.label(text="Discard restores it. Neighbours keep their spans.")
             delete = box.row(align=True)
             delete.alert = True
-            delete.operator("retop.delete_patch", text="Delete Patch (X)", icon='TRASH')
+            delete.operator("retop.delete_patch",
+                            text=f"Delete Patch ({keymap.describe('delete_patch')})",
+                            icon='TRASH')
         else:
             # Nothing was removed: committing would overlap the old geometry.
             info.alert = True
@@ -322,7 +323,8 @@ def _draw_active_patch(
     # N-gon is a mode, so it gets its own toggle.
     mode_row = box.row(align=True)
     mode_row.enabled = state.ngon_available or state.ngon_mode
-    mode_row.prop(state, "ngon_mode", text="N-gon (N)", toggle=True, icon='MESH_PLANE')
+    mode_row.prop(state, "ngon_mode", text=f"N-gon ({keymap.describe('ngon_mode')})",
+                  toggle=True, icon='MESH_PLANE')
     if not state.ngon_available:
         note = box.column(align=True)
         note.label(text=f"N-gon unavailable: {state.ngon_unavailable_reason}", icon='INFO')
@@ -348,12 +350,12 @@ def _draw_active_patch(
         return
 
     col = box.column(align=True)
-    if state.generator_name in operators.TWO_SPAN_GENERATORS:
+    if state.generator_name in constants.TWO_SPAN_GENERATORS:
         u_label, v_label = constants.span_labels(state.generator_name)
         col.prop(state, "span_u", text=u_label)
         col.prop(state, "span_v", text=v_label)
         row = box.row(align=True)
-        row.label(text="Ctrl+wheel/keys adjust:")
+        row.label(text=f"{overlay._pair_label('span_more', 'span_less')} adjusts:")
         row.prop(state, "span_axis", expand=True)
     else:
         col.prop(state, "span")
@@ -522,7 +524,6 @@ def _draw_ngon_settings(
     sub_dots = body.column()
     sub_dots.enabled = state.ngon_show_verts
     sub_dots.prop(state, "ngon_vert_size")
-    body.separator()
 
 
 def _draw_tab_picker(
@@ -543,14 +544,8 @@ def _draw_tab_picker(
 
 
 def _draw_tab_display(
-    layout: bpy.types.UILayout,
-    state: "state_mod.RetopPatchState",
-    obj: bpy.types.Object | None,
+    layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
-    result_obj = None
-    if obj is not None and obj.type == 'MESH':
-        result_obj = bpy.data.objects.get(mesh_build.result_object_name_for(obj))
-
     # Preview and result share one offset, so one section.
     body = _section(layout, state, "show_appearance",
                     "Appearance", icon='SHADING_RENDERED')
@@ -586,7 +581,7 @@ def _draw_tab_display(
     box.prop(state, "overlay_scale")
 
     box = layout.box().column()
-    box.label(text="Isolate  ( / )", icon='ZOOM_SELECTED')
+    box.label(text=f"Isolate  ( {keymap.describe('local_view')} )", icon='ZOOM_SELECTED')
     box.prop(state, "local_view_include_retop")
 
 
@@ -604,7 +599,8 @@ def _draw_cad_display(
     box = box.column()
     box.separator()
 
-    box.prop(state, "show_cad_edges", text="CAD Edges (E)", toggle=False)
+    box.prop(state, "show_cad_edges",
+             text=f"CAD Edges ({keymap.describe('cad_edges')})", toggle=False)
     sub_edges = box.column(align=True)
     sub_edges.enabled = state.show_cad_edges
     sub_edges.prop(state, "cad_edge_color", text="")
@@ -612,7 +608,8 @@ def _draw_cad_display(
     sub_edges.prop(state, "show_brep_vertices")
 
     box.separator()
-    box.prop(state, "show_surface_flow", text="Surface Flow (Ctrl+E)")
+    box.prop(state, "show_surface_flow",
+             text=f"Surface Flow ({keymap.describe('surface_flow')})")
     sub_flow = box.column(align=True)
     sub_flow.enabled = state.show_surface_flow
     sub_flow.prop(state, "flow_color", text="")
@@ -692,18 +689,14 @@ def _draw_tab_output(
     body.prop(state, "mirror_source_collections")
 
 
-def _draw_tab_keys(
-    layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
-) -> None:
-    """A button opening the keybinds on the addon's preferences page.
-    """
+def _draw_tab_keys(layout: bpy.types.UILayout) -> None:
+    """A button opening the keybinds on the addon's preferences page."""
     box = layout.box().column(align=True)
     box.label(text="Keybinds", icon='EVENT_A')
     box.separator()
     box.operator("retop.open_keymap_prefs", text="Edit Keybinds…",
                  icon='PREFERENCES')
     box.label(text="Also: Preferences > Keymap > Add-ons")
-
 
 
 def _draw_patch_debug(
@@ -826,13 +819,11 @@ def _draw_tab_system(
     body.separator()
     # The reload button only in Developer Mode. Never offer Blender's global
     # Reload Scripts beside it: it can silently half-fail.
-    if prefs.developer_mode():
-        body.operator("retop.reload_addon", text="Reload Addon Only", icon='FILE_REFRESH')
-    else:
+    if not prefs.developer_mode():
         body.label(text="Reload button: Preferences > Add-ons > Developer Mode")
-
-    if prefs.developer_mode():
-        _draw_patch_debug(layout, state, obj)
+        return
+    body.operator("retop.reload_addon", text="Reload Addon Only", icon='FILE_REFRESH')
+    _draw_patch_debug(layout, state, obj)
 
 
 def _draw_tab_bridge(
@@ -927,11 +918,11 @@ class VIEW3D_PT_retop(bpy.types.Panel):
         elif tab == 'PICKER':
             _draw_tab_picker(layout, state)
         elif tab == 'DISPLAY':
-            _draw_tab_display(layout, state, obj)
+            _draw_tab_display(layout, state)
         elif tab == 'OUTPUT':
             _draw_tab_output(layout, context, state)
         elif tab == 'KEYS':
-            _draw_tab_keys(layout, state)
+            _draw_tab_keys(layout)
         elif tab == 'SYSTEM':
             _draw_tab_system(layout, state, obj)
         elif tab == 'BRIDGE':

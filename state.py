@@ -119,6 +119,9 @@ class RetopPatchState(bpy.types.PropertyGroup):
         default='U',
         description="Which span the mouse wheel adjusts on a quad patch (Tab switches)",
     )
+    # Digits typed so far for direct span entry. On the scene so the operators
+    # that clear it can reach it.
+    typed_span: bpy.props.StringProperty(name="Typed Span", default="")
 
     # N-gon mode: one face following the boundary instead of a grid. N toggles.
     ngon_mode: bpy.props.BoolProperty(
@@ -572,10 +575,6 @@ class RetopPatchState(bpy.types.PropertyGroup):
                      "as the two halves overlapping",
         update=_mirror_settings_update,
     )
-    # Digits typed so far for direct span entry. On the scene so the operators
-    # that clear it can reach it.
-    typed_span: bpy.props.StringProperty(name="Typed Span", default="")
-
     mirror_merge_distance: bpy.props.FloatProperty(
         name="Mirror Merge Distance", default=1e-3, min=0.0, soft_max=100.0, precision=4,
         description="Merge vertices this close to the mirror plane with their own reflection, so "

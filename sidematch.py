@@ -26,9 +26,8 @@ if TYPE_CHECKING:
     from . import patchprep
     from . import state as state_mod
 
-# A committed patch's boundary vertices, keyed by the face id owning them --
-# what `mesh_build.committed_boundary_map` hands back.
-CommittedMap = dict[int, "list[mathutils.Vector]"]
+# What `mesh_build.committed_boundary_map` hands back.
+CommittedMap = mesh_build.CommittedMap
 # One winning match per span key: the side, the points it takes, whether pinned.
 Winners = dict[str, "tuple[SideReference, list[mathutils.Vector], bool]"]
 

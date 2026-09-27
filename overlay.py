@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from . import state as state_mod
 
 _handle: object | None = None
-_points_handle: object | None = None
+_lines_handle: object | None = None
 
 # --- N-gon vertex dots ---
 #
@@ -48,7 +48,7 @@ VERT_OUTLINE_RATIO = 1.45  # dark disc behind the bright one
 # Keep this a multiple of four, so a disc measures exactly 2*half across.
 DOT_SEGMENTS = 12
 
-# --- side reference picker (M in ADJUST) ---
+# --- the side highlight (ADJUST) ---
 #
 # Green: matched. Red: borders a committed patch and is not matched (a crack).
 # Grey: nothing to match. Never paint every unmatched side red.
@@ -90,7 +90,6 @@ SURFACE_CANDIDATE_COLOR = (0.30, 0.90, 1.0, 0.10)
 # solid line along the same curve.
 CRACK_ALPHA = 0.85
 CRACK_WIDTH = 2.5
-CRACK_HOVER_WIDTH = 4.5
 # Dash length as a share of the model extent.
 CRACK_DASH_RATIO = 0.004
 # How near the cursor has to be, in pixels, to name a cracked border.
@@ -164,9 +163,6 @@ KEY_TEXT_COLOR = (1.0, 1.0, 1.0, 1.0)
 KEY_BG_COLOR = (0.28, 0.28, 0.30, 0.85)
 TYPED_COLOR = (1.0, 0.72, 0.25, 1.0)
 
-# From `constants`: never import `operators` here.
-TWO_SPAN_GENERATOR_NAMES = constants.TWO_SPAN_GENERATORS
-
 # The pointer in window coordinates, or None off the viewport. Written by the
 # modal: a draw handler has no event.
 cursor_window: "tuple[float, float] | None" = None
@@ -213,8 +209,7 @@ def keybinds_for(
             ("J", "Connect vertices"),
             ("G", "Move (snapped, auto-merge)"),
             ("M", "Merge by distance"),
-            # Blender's own Tab: the way out of Edit Mode.
-            ("Tab", "Back to Retop"),
+            (key("end_tweak"), "Back to Retop"),
         ]
 
     if phase == 'PATCH':
@@ -262,7 +257,7 @@ def keybinds_for(
             (span_key, "Span +/-"),
             ("0-9", "Type span"),
         ]
-        if state.generator_name in TWO_SPAN_GENERATOR_NAMES:
+        if state.generator_name in constants.TWO_SPAN_GENERATORS:
             binds.append((key("span_axis"), f"U/V direction (now {state.span_axis})"))
         binds.append((key("ngon_mode"), "N-gon (flat faces)"))
     if getattr(state, "editing_committed", False):
@@ -378,7 +373,7 @@ def _draw() -> None:
     rows = [[]]
     row_width = 0.0
     for entry in entries:
-        width = entry[2] + KEY_GAP + entry[3]
+        width = entry[2] + key_gap + entry[3]
         # Never leave a row empty.
         if rows[-1] and row_width + item_gap + width > available:
             rows.append([])
@@ -632,25 +627,11 @@ def _draw_group_warning(
     x = max(pad, (region.width - width) * 0.5)
     y = region.height - height - pad * 4.0
 
-    _fill_rect(x - pad, y - pad * 0.6, min(width, region.width) + pad * 2,
-               height + pad * 1.2, GROUP_WARNING_BACKDROP)
+    _draw_filled_rect(x - pad, y - pad * 0.6, min(width, region.width) + pad * 2,
+                      height + pad * 1.2, GROUP_WARNING_BACKDROP)
     blf.color(font_id, *GROUP_WARNING_TEXT)
     blf.position(font_id, x, y, 0)
     blf.draw(font_id, message)
-
-
-def _fill_rect(
-    x: float, y: float, width: float, height: float,
-    colour: tuple[float, float, float, float],
-) -> None:
-    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
-    gpu.state.blend_set('ALPHA')
-    shader.bind()
-    shader.uniform_float("color", colour)
-    corners = [(x, y), (x + width, y), (x + width, y + height), (x, y + height)]
-    batch_for_shader(shader, 'TRIS', {"pos": corners},
-                     indices=[(0, 1, 2), (0, 2, 3)]).draw(shader)
-    gpu.state.blend_set('NONE')
 
 
 def _side_appearance(
@@ -806,7 +787,6 @@ def _draw_copy_tooltip(
 ) -> bool:
     """What Ctrl+click on the patch under the cursor would take. Returns
     whether anything was drawn.
-
     """
     face_id = getattr(state, "copy_hover_face_id", -1)
     if state.session_phase != 'ADJUST' or face_id == -1:
@@ -829,7 +809,7 @@ def _side_tooltip_shown(state: "state_mod.RetopPatchState") -> bool:
     return 0 <= getattr(state, "hovered_side", -1) < len(sidematch.active_sides())
 
 
-def _draw_points() -> None:
+def _draw_lines() -> None:
     """POST_VIEW: every line drawn in the scene. The dots are in `_draw`.
     """
     context = bpy.context
@@ -1013,13 +993,6 @@ def _crack_source(
     return obj
 
 
-def _crack_extent(obj: "bpy.types.Object") -> float:
-    """The source object's diagonal, in its own local units."""
-    low = [min(corner[axis] for corner in obj.bound_box) for axis in range(3)]
-    high = [max(corner[axis] for corner in obj.bound_box) for axis in range(3)]
-    return sum((high[axis] - low[axis]) ** 2 for axis in range(3)) ** 0.5
-
-
 def _draw_cracked_borders(
     context: bpy.types.Context, state: "state_mod.RetopPatchState"
 ) -> None:
@@ -1033,7 +1006,7 @@ def _draw_cracked_borders(
     if obj is None:
         return
 
-    dash = _crack_extent(obj) * CRACK_DASH_RATIO
+    dash = mesh_build.bbox_diagonal(obj) * CRACK_DASH_RATIO
     if dash <= 0.0:
         return
     segments = mesh_build.crack_segments(obj, dash)
@@ -1142,7 +1115,7 @@ def _draw_cad_structure(
 
     # Through the model when `cad_display_xray` is on; otherwise depth-tested
     # and nudged towards the viewer.
-    xray = getattr(state, "cad_display_xray", True)
+    xray = getattr(state, "cad_display_xray", False)
     rv3d = context.region_data
     if xray:
         gpu.state.depth_test_set('NONE')
@@ -1455,7 +1428,6 @@ def disable_patch_debug() -> None:
 # Alt+X arms `RETOP_OT_mirror`, which waits for X, Y or Z. This draws the three
 # axes under the cursor, lit when mirrored.
 # Its own handler: the mirror can be armed with no session running.
-MIRROR_AXES = ("X", "Y", "Z")
 MIRROR_BOX = 34          # side of one axis square, before UI scale
 MIRROR_GAP = 6
 MIRROR_PAD = 10
@@ -1507,7 +1479,7 @@ def _draw_mirror_gizmo() -> None:
     blf.position(font_id, x + pad, y + height - pad - title_h, 0)
     blf.draw(font_id, title)
 
-    for i, axis in enumerate(MIRROR_AXES):
+    for i, axis in enumerate(mesh_build.MIRROR_AXES):
         on = bool(mirror_state[i]) if i < len(mirror_state) else False
         bx = x + pad + i * (box + gap)
         by = y + pad
@@ -1539,21 +1511,21 @@ def disable_mirror_gizmo() -> None:
 
 
 def enable() -> None:
-    global _handle, _points_handle
+    global _handle, _lines_handle
     if _handle is None:
         _handle = bpy.types.SpaceView3D.draw_handler_add(
             _draw, (), 'WINDOW', 'POST_PIXEL')
-    if _points_handle is None:
-        _points_handle = bpy.types.SpaceView3D.draw_handler_add(
-            _draw_points, (), 'WINDOW', 'POST_VIEW')
+    if _lines_handle is None:
+        _lines_handle = bpy.types.SpaceView3D.draw_handler_add(
+            _draw_lines, (), 'WINDOW', 'POST_VIEW')
 
 
 def disable() -> None:
-    global _handle, _points_handle
+    global _handle, _lines_handle
     disable_mirror_gizmo()
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
         _handle = None
-    if _points_handle is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(_points_handle, 'WINDOW')
-        _points_handle = None
+    if _lines_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_lines_handle, 'WINDOW')
+        _lines_handle = None

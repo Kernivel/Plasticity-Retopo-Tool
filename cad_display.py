@@ -328,11 +328,6 @@ def flow_segments(
     return _cached(mesh, f"flow:{density}:{angle_threshold}:{face_id}", build)
 
 
-def patch_count(mesh: "bpy.types.Mesh") -> int:
-    """How many CAD faces the mesh declares -- for the panel to size the cost."""
-    return len(patch_data.analyse(mesh).patches)
-
-
 # --- the raw bridge data, for the debug display -----------------------------
 
 
@@ -459,9 +454,3 @@ def _build_patch_labels(mesh: "bpy.types.Mesh") -> list[PatchLabel]:
         ))
     return labels
 
-
-def world_segments(
-    matrix: "mathutils.Matrix", points: "list[mathutils.Vector]"
-) -> "list[mathutils.Vector]":
-    """Local-space points through an object matrix, for a GPU batch."""
-    return [matrix @ point for point in points]

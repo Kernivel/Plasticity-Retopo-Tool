@@ -242,9 +242,6 @@ check("landing back on the neighbour's vertices",
 # outright -- there is no third state where it follows its own CAD edge.
 lonely = next(r.index for r in references if not r.available)
 check("a side with no committed neighbour cannot be pinned to one",
-      pr.operators.adopt_side_reference(
-          bpy.context, lonely, pr.sidematch.PIN_NEIGHBOUR) is None)
-check("nor pinned at all, with no kind given",
       pr.operators.adopt_side_reference(bpy.context, lonely) is None)
 check("and nothing is recorded for it",
       json.loads(state.side_overrides).get(str(lonely)) is None,

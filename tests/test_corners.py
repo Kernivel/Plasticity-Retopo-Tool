@@ -14,7 +14,6 @@ topological test puts a corner exactly on it.
 import os
 import sys
 import importlib
-import math
 
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(_ADDON_DIR))

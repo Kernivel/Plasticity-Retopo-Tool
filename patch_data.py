@@ -420,10 +420,6 @@ def group_report(mesh: "bpy.types.Mesh") -> GroupReport:
     return GroupReport(entries, problems, sizes, loop_total)
 
 
-def _edge_key(a: int, b: int) -> tuple[int, int]:
-    return (a, b) if a < b else (b, a)
-
-
 def weld_candidates(mesh: "bpy.types.Mesh") -> Sequence[int] | None:
     """The vertices a weld could possibly need to merge: those lying on an
     edge that Blender's own connectivity leaves unshared (fewer than two

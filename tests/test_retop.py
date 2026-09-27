@@ -201,11 +201,8 @@ check("triangle grid has exactly `span` triangles at the apex", n_tris == span,
       f"expected {span}, got {n_tris}")
 
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # 5. Generator coverage beyond quads: Wedge (2 sides) and N-Side (5+).
 # ---------------------------------------------------------------------------
-import mathutils
-
 check("2-sided patches resolve to Wedge",
       generators.find_generator(2) is not None and generators.find_generator(2).name == "Wedge",
       str(generators.find_generator(2)))

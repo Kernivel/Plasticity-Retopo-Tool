@@ -73,7 +73,6 @@ BOUNDARY_ATTR = "retop_is_boundary"
 PATCH_ID_ATTR = "retop_patch_face_id"
 SPAN_REGISTRY_PROP = "retop_side_spans"
 PATCH_SPANS_PROP = "retop_patch_spans"
-ADOPTION_PROP = "retop_patch_adoption"
 SNAPSHOT_NAME_SUFFIX = "_ReeditBackup"
 NO_SOURCE = -1
 NO_PATCH = -1
@@ -513,7 +512,6 @@ def adopt_untracked_faces(source_obj: bpy.types.Object, full: bool = False) -> i
         attr = mesh.attributes.new(PATCH_ID_ATTR, 'INT', 'FACE')
     attr.data.foreach_set("value", new_tags)
     mesh.update()
-    result_obj[ADOPTION_PROP] = 1
     if translations:
         _translate_patch_settings(result_obj, translations)
     renamed = f", {len(translations)} renamed patch(es) followed" if translations else ""
@@ -628,8 +626,8 @@ def remap_source_ids(
 
     state = context.scene.plasticity_retop
     weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
-    reach = max(min(weld, _world_diagonal(source_obj) * SOURCE_ID_REMAP_RATIO),
-                _world_diagonal(source_obj) * 1e-7, 1e-9)
+    diagonal = _world_diagonal(source_obj)
+    reach = max(min(weld, diagonal * SOURCE_ID_REMAP_RATIO), diagonal * 1e-7, 1e-9)
 
     result_matrix = result_obj.matrix_world
     mapping: dict[int, int] = {}
@@ -737,7 +735,8 @@ def reconcile_patch_tracking(
 STRAY_SOURCE_ID_RATIO = 0.01
 
 
-def _bbox_diagonal(obj: bpy.types.Object) -> float:
+def bbox_diagonal(obj: bpy.types.Object) -> float:
+    """The diagonal of `obj`'s bounding box, in its own local units."""
     corners = [mathutils.Vector(c) for c in obj.bound_box]
     if not corners:
         return 0.0
@@ -776,7 +775,7 @@ def clear_stray_source_ids(
 
     state = context.scene.plasticity_retop
     weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
-    limit = max(weld, _bbox_diagonal(source_obj) * STRAY_SOURCE_ID_RATIO, 1e-6)
+    limit = max(weld, bbox_diagonal(source_obj) * STRAY_SOURCE_ID_RATIO, 1e-6)
 
     # (1) and (2), collecting distances for (3) as we go.
     cleared = 0
@@ -1589,14 +1588,6 @@ def _apply_result_look(
     result_obj.show_all_edges = wire
 
 
-def _wire_wanted(state: state_mod.RetopPatchState, emphasized: bool) -> bool:
-    """Whether an emphasized (in-session) result mesh shows its wireframe.
-
-    A resting result mesh never shows its wireframe.
-    """
-    return bool(state.result_show_wire and emphasized)
-
-
 def _resting_result_appearance(
     result_obj: bpy.types.Object, color: tuple[float, float, float]
 ) -> None:
@@ -1645,32 +1636,24 @@ def refresh_result_appearance(context: bpy.types.Context) -> None:
         if source_obj is not None:
             active_name = result_object_name_for(source_obj)
 
+    # Only in-session result meshes show a wireframe, never a resting one.
+    wire = bool(state.result_show_wire)
     for result_obj in iter_result_objects(context):
         _apply_result_offset(context, result_obj)
 
         if result_obj.name == active_name:
             _apply_result_look(result_obj, color, state.result_alpha,
                                RESULT_MATERIAL_NAME,
-                               in_front=see_through or tweaking,
-                               wire=_wire_wanted(state, True))
+                               in_front=see_through or tweaking, wire=wire)
         elif state.session_active and state.highlight_all_results:
             _apply_result_look(result_obj, color, state.inactive_result_alpha,
-                               RESULT_DIM_MATERIAL_NAME, in_front=False,
-                               wire=_wire_wanted(state, True))
+                               RESULT_DIM_MATERIAL_NAME, in_front=False, wire=wire)
         else:
             _resting_result_appearance(result_obj, color)
 
     # The preview derives its look from the same settings.
     refresh_preview_appearance(context)
     apply_wireframe_opacity(context)
-
-
-def set_result_highlight(
-    context: bpy.types.Context, source_obj: bpy.types.Object, active: bool
-) -> None:
-    """Session transitions call this. refresh_result_appearance decides.
-    """
-    refresh_result_appearance(context)
 
 
 def ensure_preview_object(context: bpy.types.Context) -> bpy.types.Object:
@@ -1858,15 +1841,13 @@ def commit_preview_to_result(
         vert_map[v.index] = new_vert
     bm.verts.ensure_lookup_table()
 
-    skipped = 0
     for poly in src_mesh.polygons:
         loop_range = range(poly.loop_start, poly.loop_start + poly.loop_total)
         loop_verts = [vert_map[src_mesh.loops[li].vertex_index] for li in loop_range]
         try:
             new_face = bm.faces.new(loop_verts)
         except ValueError:
-            skipped += 1
-            continue
+            continue  # the face already exists
         new_face[patch_id_layer] = NO_PATCH if face_id is None else face_id
         if src_uv_layer:
             for loop, li in zip(new_face.loops, loop_range):
@@ -1888,9 +1869,6 @@ def commit_preview_to_result(
     apply_result_shading(context, result_obj)
 
     clear_preview_object()
-
-    if skipped:
-        return result_obj, None  # committed; a few faces already existed and were skipped
     return result_obj, None
 
 
@@ -2228,22 +2206,6 @@ def crack_segments(
                 segments.append(start)
                 segments.append(end)
     return segments
-
-
-def committed_boundary_points(
-    source_obj: bpy.types.Object,
-    exclude_face_id: int | None = None,
-    only_face_ids: Iterable[int] | None = None,
-) -> list[mathutils.Vector]:
-    """Committed retopology vertices a side could be matched onto, in the
-    source object's local space.
-
-    `exclude_face_id` drops the patch being edited. `only_face_ids` keeps just
-    those patches. Given neither, every committed patch.
-    """
-    grouped = committed_boundary_map(source_obj)
-    wanted = set(grouped) if only_face_ids is None else (set(only_face_ids) & set(grouped))
-    return flatten_boundary_points(grouped, wanted, exclude_face_id)
 
 
 def flatten_boundary_points(

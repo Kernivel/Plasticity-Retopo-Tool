@@ -117,7 +117,7 @@ class FakeModal:
     _cursor_in_viewport = None
     reports = []
 
-    _PHASE_UI = session._PHASE_UI
+    _PHASE_CURSOR = session._PHASE_CURSOR
 
     def report(self, _level, message):
         self.reports.append(message)

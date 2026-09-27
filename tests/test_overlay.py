@@ -54,16 +54,16 @@ def enable():
 error = enable()
 check("enable() installs the handlers without raising", error is None, error)
 check("both are installed",
-      overlay._handle is not None and overlay._points_handle is not None)
+      overlay._handle is not None and overlay._lines_handle is not None)
 
 error = enable()
 check("calling it twice is harmless", error is None, error)
 check("and does not stack a second pair",
-      overlay._handle is not None and overlay._points_handle is not None)
+      overlay._handle is not None and overlay._lines_handle is not None)
 
 overlay.disable()
 check("disable() removes both",
-      overlay._handle is None and overlay._points_handle is None)
+      overlay._handle is None and overlay._lines_handle is None)
 overlay.disable()
 check("and is safe twice", True)
 
@@ -91,8 +91,8 @@ for phase in ('OBJECT', 'PATCH', 'ADJUST'):
         state.session_phase = phase
         check(f"_draw survives phase={phase} active={session_active}",
               call(overlay._draw, "_draw"))
-        check(f"_draw_points survives phase={phase} active={session_active}",
-              call(overlay._draw_points, "_draw_points"))
+        check(f"_draw_lines survives phase={phase} active={session_active}",
+              call(overlay._draw_lines, "_draw_lines"))
 
 state.session_active = True
 state.session_phase = 'ADJUST'
@@ -100,8 +100,8 @@ for ngon in (False, True):
     for match in (False, True):
         state.ngon_mode = ngon
         state.match_mode = match
-        check(f"_draw_points survives ngon={ngon} match={match}",
-              call(overlay._draw_points, "_draw_points"))
+        check(f"_draw_lines survives ngon={ngon} match={match}",
+              call(overlay._draw_lines, "_draw_lines"))
 
 # The corner editor draws its own groups and its own dots, off the side
 # picker's code path entirely -- so it needs its own pass through both
@@ -110,8 +110,8 @@ for ngon in (False, True):
 for corners in (False, True):
     state.corner_edit = corners
     state.hovered_bubble = 1 if corners else -1
-    check(f"_draw_points survives corner_edit={corners}",
-          call(overlay._draw_points, "_draw_points"))
+    check(f"_draw_lines survives corner_edit={corners}",
+          call(overlay._draw_lines, "_draw_lines"))
     check(f"_draw survives corner_edit={corners}", call(overlay._draw, "_draw"))
 
 state.corner_edit = True
@@ -125,7 +125,7 @@ pr.sidematch.set_side_groups(state, {2: 1})
 # that *that* is the only thing it hits. A missing name would raise here first,
 # which is the whole reason this file calls the callbacks at all.
 try:
-    overlay._draw_points()
+    overlay._draw_lines()
     reached = "no error"
 except SystemError as exc:
     reached = "gpu" if "background mode" in str(exc) else repr(exc)

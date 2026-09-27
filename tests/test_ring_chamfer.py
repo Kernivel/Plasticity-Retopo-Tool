@@ -165,7 +165,15 @@ check("whose first and last point are the same vertex",
 
 # The band we just committed above *is* the neighbour along both rims.
 tolerance = pr.mesh_build.side_match_tolerance(state, rim_side)
-pool = pr.mesh_build.committed_boundary_points(obj, exclude_face_id=-1)
+
+
+def committed_pool(exclude_face_id):
+    """Every committed boundary vertex but those of `exclude_face_id`."""
+    grouped = pr.mesh_build.committed_boundary_map(obj)
+    return pr.mesh_build.flatten_boundary_points(grouped, grouped, exclude_face_id)
+
+
+pool = committed_pool(-1)
 points, reason = pr.mesh_build.match_side_to_points(pool, rim_side, tolerance)
 check("a closed side can be matched at all -- it could not before", points is not None,
       reason)
@@ -186,7 +194,7 @@ check("a partial rim is still refused, with a reason",
 
 # And the patch itself is excluded, or it would match its own geometry.
 own = pr.mesh_build.match_side_to_points(
-    pr.mesh_build.committed_boundary_points(obj, exclude_face_id=3),
+    committed_pool(3),
     rim_side, tolerance)
 check("the patch being edited does not match itself", own[0] is None, own[1])
 
