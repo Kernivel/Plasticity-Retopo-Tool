@@ -113,7 +113,6 @@ def _draw_session(
                                f"{done} patch(es)", icon='OUTLINER_OB_MESH')
                 if done:
                     box.label(text="Click a done patch to re-edit it", icon='FILE_REFRESH')
-        _draw_surface_block(box, state)
         box.label(text=f"{keymap.describe('back')}: leave this object")
     else:
         box.label(text="Adjust & commit", icon='TOOL_SETTINGS')
@@ -122,37 +121,27 @@ def _draw_session(
     box.operator("retop.end_session", text="Stop Session", icon='X')
 
 
-def _draw_surface_block(
-    layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
-) -> None:
-    """The surfaces gathered for the next patch, while they are being picked.
-
-    Before any pick, advertises the gesture: a modified click is hard to
-    discover.
-    """
-    selection = operators.surface_selection(state)
-    if not selection:
-        layout.label(
-            text=f"{keymap.describe('add_surface')}: one patch, several surfaces")
-        return
-
-    picked = layout.box().column(align=True)
-    picked.label(text=f"{len(selection)} surfaces picked", icon='SELECT_EXTEND')
-    picked.label(text="Click any of them to open as one patch")
-    picked.label(text=f"{keymap.describe('back')}: cancel")
-
-
 def _draw_composite_patch(
     layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
-    """How many CAD surfaces the patch being adjusted covers, when it covers
-    more than one, and the way back out of that."""
+    """The surfaces the patch being adjusted covers, how to add more, and the
+    way back out of several.
+
+    The gesture is advertised before any is added: a modified click is hard to
+    discover.
+    """
     obj = bpy.data.objects.get(state.source_object_name or state.session_object_name)
     surfaces = operators.composite_surfaces(obj, state.active_face_id)
+    layout.prop(state, "surface_detail_mode",
+                text=f"Flatten Details ({keymap.describe('detail_mode')})",
+                icon='MOD_SMOOTH')
     if not surfaces:
+        layout.label(text=f"{keymap.describe('add_surface')}: add surfaces to this patch")
         return
     composite = layout.column(align=True)
-    composite.label(text=f"One patch over {len(surfaces)} surfaces",
+    flattened = len(operators.composite_details(obj, state.active_face_id))
+    composite.label(text=(f"One patch over {len(surfaces)} surfaces, {flattened} flattened"
+                          if flattened else f"One patch over {len(surfaces)} surfaces"),
                     icon='SELECT_EXTEND')
     composite.operator("retop.split_patch", text="Split Into Surfaces",
                        icon='MOD_EXPLODE')

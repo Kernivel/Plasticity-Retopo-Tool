@@ -162,16 +162,24 @@ def build_bvh_with_polygon_map(mesh: "bpy.types.Mesh") -> tuple["BVHTree", list[
 
 
 def build_bvh_for_polygons(
-    mesh: "bpy.types.Mesh", poly_indices: "list[int]"
+    mesh: "bpy.types.Mesh",
+    poly_indices: "list[int]",
+    extra_triangles: "list[tuple[mathutils.Vector, mathutils.Vector, mathutils.Vector]] | None" = None,
 ) -> "BVHTree":
     """Build a BVHTree restricted to the given polygons of `mesh`, in the
     mesh's local object space.
+
+    `extra_triangles` are added as they are (the caps of `cap_triangles`).
     """
     from mathutils.bvhtree import BVHTree
 
     vert_remap = {}
     verts = []
     tris = []
+    for triangle in extra_triangles or ():
+        base = len(verts)
+        verts.extend(point.copy() for point in triangle)
+        tris.append((base, base + 1, base + 2))
 
     for poly_idx in poly_indices:
         poly = mesh.polygons[poly_idx]
@@ -187,6 +195,36 @@ def build_bvh_for_polygons(
             tris.append((local_ids[0], local_ids[i], local_ids[i + 1]))
 
     return BVHTree.FromPolygons(verts, tris)
+
+
+def cap_triangles(
+    loop_points: "list[mathutils.Vector]", normal: "mathutils.Vector"
+) -> "list[tuple[mathutils.Vector, mathutils.Vector, mathutils.Vector]]":
+    """Triangles filling the closed polyline `loop_points`, seen along `normal`.
+
+    Triangulated in the plane normal to `normal`, so a concave rim is filled
+    without leaving it. The triangles keep the rim's own 3D points.
+    """
+    from mathutils.geometry import tessellate_polygon
+
+    if len(loop_points) < 3 or normal.length < 1e-12:
+        return []
+    axis = normal.normalized()
+    tangent = axis.orthogonal().normalized()
+    bitangent = axis.cross(tangent)
+    flat = [mathutils.Vector((p.dot(tangent), p.dot(bitangent), 0.0)) for p in loop_points]
+    return [(loop_points[a], loop_points[b], loop_points[c])
+            for a, b, c in tessellate_polygon([flat])]
+
+
+def loop_area_vector(loop_points: "list[mathutils.Vector]") -> "mathutils.Vector":
+    """Newell's area vector of a closed polyline: along the normal its winding
+    implies, as long as the area it encloses."""
+    total = mathutils.Vector((0.0, 0.0, 0.0))
+    count = len(loop_points)
+    for i in range(count):
+        total += loop_points[i].cross(loop_points[(i + 1) % count])
+    return total * 0.5
 
 
 # How far one relaxation pass moves a vertex towards the average of its

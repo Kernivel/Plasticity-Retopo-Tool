@@ -193,7 +193,7 @@ check("the two never resolve to each other -- modifiers compare exactly",
 # what matters is that a dispatch attempt comes before it.
 import inspect                                                      # noqa: E402
 source = inspect.getsource(pr.operators.RETOP_OT_session._modal)
-click_at = source.index("if event.type == 'LEFTMOUSE' and event.value == 'PRESS':")
+click_at = source.index("if event.type == 'LEFTMOUSE' and keymap.is_press(event):")
 tail = source[click_at:]
 check("the modal dispatches a bound click before falling back to commit",
       tail.index("_dispatch_bound") < tail.index("self._commit("),

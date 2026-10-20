@@ -422,25 +422,24 @@ Two boundary loops does **not** by itself mean Ring: see the band invariant.
   same patch across file loads. `mesh_fingerprint` reads that property, so
   writing one invalidates the cached parse by itself -- it moves no vertex, and
   without that the next `analyse` would hand back the patches from before.
-  **Contiguity is checked as the selection is built**, not when the patch is
-  opened: the analysis is already in hand at the click and the refusal can
-  point at the surface that caused it, where one at the end can only say the
-  set is wrong. What it prevents is a patch whose surfaces meet at a point -- a
-  pinched boundary -- or not at all, which comes back with two outer loops and
-  is read as a *band*. There is no ceiling on how many surfaces: measured
-  across the fixture, a selection grown greedily through the neighbour table
-  takes every surface offered on 16 of 19 objects, and the three that stop
-  short have run out of faces.
-  A composite that cannot then be generated is **taken back apart** by
-  `_open_composite`: a patch nothing can open would leave the mesh carrying one
-  with no way to reach it. Splitting is refused while the patch is committed
+  **Contiguity is checked at each click**, on adding and on dropping alike:
+  the refusal can point at the surface that caused it. What it prevents is a
+  patch whose surfaces meet at a point -- a pinched boundary -- or not at all,
+  which comes back with two outer loops and is read as a *band*. There is no
+  ceiling on how many surfaces: measured across the fixture, a selection grown
+  greedily through the neighbour table takes every surface offered on 16 of 19
+  objects, and the three that stop short have run out of faces.
+  An edit that cannot then be generated is **put back** by
+  `apply_surface_edit` and refused: a patch nothing can open would leave the
+  mesh carrying one with no way to reach it. Splitting is refused while the patch is committed
   *or* open in a re-edit -- the two are the same state seen halfway through,
   since picking a committed patch takes its faces out first, so
   `is_patch_committed` says no exactly when the Split button is on screen.
   Surfaces are always **raw** face ids: adding one more rebuilds the composite
-  flat rather than nesting, and the new id is allocated *before* the old ones
-  are dropped so an id a result mesh may still be stamped with is never
-  reissued. A re-export renumbers every face id, so a stored composite will
+  flat rather than nesting, and the new id is allocated below every id a stored
+  composite *or a result face* still carries -- including the one a re-edit
+  just took out, whose faces sit in the snapshot -- so an id a result mesh may
+  still be stamped with is never reissued. A re-export renumbers every face id, so a stored composite will
   stop applying one day: `applicable_composites` hands those back as
   `dropped_composites` and the panel says so, because one that quietly stops
   applying looks exactly like an addon that forgot it.
@@ -468,7 +467,46 @@ Two boundary loops does **not** by itself mean Ring: see the band invariant.
   a grid across a boss drapes over it rather than flattening it. Leaving those
   polygons out of the BVH leaves a hole in it that `find_nearest` answers with
   its rim, which is the fold `nside.interior_point` exists to avoid met from
-  another direction -- a separate question, not a tweak to this one.
+  another direction -- a separate question, not a tweak to this one, and the
+  one the next invariant answers.
+- **A detail surface is covered, not followed.** Some surfaces of a composite
+  can be flagged *details* (`D` while adjusting, `state.surface_detail_mode`):
+  a screw head, a button, whatever a normal map will carry. They take part in
+  the parse exactly like any other surface -- their borders dissolve, the
+  outline is unchanged -- and differ in one place only, what the interior is
+  reprojected onto. `patchprep.reprojection_bvh` builds the BVH from the
+  patch's *other* polygons plus a **cap** across every rim the details leave
+  (`detail_caps`, `geometry.cap_triangles`). The cap is the whole of it:
+  leaving the details out of the BVH is the hole the invariant above warns
+  about, where `find_nearest` answers with the rim and folds the grid onto it
+  (`tests/test_flatten_details.py` asserts the holed BVH does exactly that, or
+  the test proves nothing).
+  A loop of the detail region wound *against* the kept surface around it is a
+  hole in that region -- a kept island inside a flagged ring -- and is not
+  capped. The winding is read against the area-weighted normals of the kept
+  polygons touching the loop, not against the details' own: a boss's rim runs
+  along its walls, whose normals are sideways.
+  The cap is planar per rim, triangulated in the plane of that reference
+  normal (`tessellate_polygon`, so a concave rim stays inside itself). On a
+  curved base it is the chord of the curve across the detail, which is why the
+  feature is for *small* details; a detail the size of the patch wants a
+  different surface under it, not this one.
+  Stored as `patch_data.COMPOSITE_DETAILS_PROP` beside the composites and read
+  by `mesh_fingerprint`, so flipping one invalidates the parse like writing a
+  composite does. `write_composites` prunes it to the surfaces each composite
+  still names and keeps it when called without one, so every existing caller
+  (split, dissolve, the pending pick) needed no change. `reanchor_composites`
+  carries details through a rename only when the **anchors** found the
+  surfaces, since those are parallel to the surface list; found from committed
+  faces instead, which surface was which cannot be told and the details come
+  back as followed surfaces -- a visible regression, never a wrong one.
+  `patch_is_planar` skips detail polygons, so a flat plate with details on it
+  is still offered the n-gon.
+  Shift+click on a surface already picked *in the other mode* switches it
+  rather than dropping it: otherwise changing one's mind costs two clicks and
+  a trip through the toggle. The overlay tints details magenta over the cyan
+  (and the Shift candidate in detail mode a lighter magenta), since "in the
+  patch but not followed" is a state of its own, not a strength of the cyan.
 - **A neighbour missed by half-edge pairing is found by geometry, and the
   tolerance is a share of the model extent.** `resolve_neighbours_by_geometry`
   fills in a segment's neighbour with the patch whose own boundary segment this
@@ -1190,6 +1228,27 @@ Tab = U/V (quad/wedge), `N` = n-gon mode, `M` = match a neighbour,
 `X` = delete the patch (re-edit only), right-click or Enter = commit,
 Esc = clear typing then discard. Plain wheel stays zoom.
 
+**Right-click in `PATCH` commits the hovered patch as previewed**
+(`retop.quick_commit`), skipping `ADJUST` for a patch that needs no tweaking.
+The operator only sets `operators._quick_commit_requested`: the hover lives on
+the modal instance, so the modal opens it (`_open_hover`, the left click's own
+path) and commits it in one go -- the same "ask, don't do" shape as
+`retop.back`. It refuses a committed patch rather than replacing it with
+itself. And `commit_patch` now polls on `active_face_id != -1`: it used to
+poll on the preview alone, which a *hover* also has, so a right-click in
+`PATCH` reached it and committed the hovered grid under no face id. With the
+two polls exclusive, `RIGHTMOUSE` resolves to whichever phase is live.
+
+**A Refresh mid-session is caught up with, not waited out.** The bridge's
+Refresh rewrites the source mesh in place and often renames every face, but
+`reconcile_patch_tracking` only ran on entering an object, so a session kept
+every committed patch under its old name until it was restarted.
+`_watch_source` runs on the modal's 0.1 s timer -- the Refresh is clicked in
+the panel, where no viewport event fires -- and compares `source_signature`
+with what it saw last. On a change it drops the hover and side state,
+discards an open patch (its id may be gone, so the same exit as `Esc`), and
+re-runs the reconciliation. `tests/test_quick_commit.py` pins both.
+
 Ctrl+Z is deliberately *not* one of them: the modal passes it through to
 Blender, and the session's own undo steps (one per committed patch) are what
 make that mean "take the last patch back" instead of "roll the session back".
@@ -1213,76 +1272,73 @@ datablocks created from inside an edit session, for a session that never
 opened: that is the shape of the Ctrl+Z crash the undo invariant exists to
 prevent. The panel says which mode to leave rather than offering a dead button.
 
-**Building one patch over several surfaces.** `Shift`+click in `PATCH` gathers
-the surface under the cursor (`retop.toggle_surface`); clicking any picked
-surface opens them all as one patch, and clicking an unpicked one drops the
-selection and opens that surface instead. A binding rather than a line in
-`_modal`, for the same reason `Ctrl`+click is: a click carrying a modifier is a
-binding, and the modifier comparison in `keymap._matches` is exact, so the
-plain pick never fires on it. The selection is `state.surface_selection` -- a
-scene property, not an attribute of the modal, because the operators that build
-it have no way to reach the running instance and the overlay draws it.
+**Surfaces are added to the open patch.** A surface is opened with a plain
+click like any other, and `Shift`+click in `ADJUST` then adds the surface under
+the cursor to it, or drops one it already covers (`retop.toggle_surface`,
+`operators.edit_patch_surface`). The first surface is the reference the rest
+grow from. This used to be a gathering step in `PATCH` before anything was
+open -- a list of surfaces waiting to become a patch -- and it read as a mode of
+its own rather than as a change to the patch in front of you. A binding rather
+than a line in `_modal`, for the same reason `Ctrl`+click is: the modifier
+comparison in `keymap._matches` is exact, so the commit fallback never fires on
+it. In `PATCH`, `Shift`+click is simply a pick.
 
-**Tinted, not merely outlined** (cyan, which nothing else uses: a gathered
-surface is not matched, unmatched, copied from or cracked). An outline picks a
-surface out only if you can already tell which border is which, and on a real
-part you cannot, least of all for the small ones this exists to gather.
+**Every edit is live on the mesh, so every exit but a commit puts it back.**
+`apply_surface_edit` writes the new composite and regenerates through
+`_reopen_active_as` -- `set_active_patch` minus the re-edit bookkeeping, since
+a re-edit already open must *stay* one: its faces are out and its snapshot is
+what a discard restores. The first edit of an open patch records the mesh's
+three composite properties in `state.surface_edit_origin`;
+`restore_reedit_removal` puts them back (`restore_surface_edits`) and
+`keep_reedit_removal` drops the record (`keep_surface_edits`), because "every
+exit but a commit" is exactly the rule those two already enforce -- Discard,
+`Esc`, leaving the object, `end_session`, a mode change. Kept, the patch it
+replaced forgets its settings: its surfaces now belong to this one. Split keeps
+the edit too, or the discard that follows it would bring the composite back.
+Undo needs no work: the step has already put the mesh back, so `_on_undo_redo`
+drops only the record. `clear_preview` polls on the record as well, since an
+edit can leave the preview empty and the restore must still run.
+
+**A surface that does not touch the patch brings the ones between.**
+`_bridge_to` walks the surface neighbour table breadth-first, through surfaces
+that could join the patch themselves, up to `MAX_BRIDGE_SURFACES`. The case it
+exists for is a screw head: its top touches only its own wall, so a click on
+the top -- the one surface of it you can see from above -- was refused with a
+line in the status bar nobody reads, and zooming in to find the wall first read
+as the click being imprecise. The in-between surfaces take the same mode as the
+one clicked, which for a detail is right: the wall is the detail too.
+
+**The click takes what the tint showed.** While `Shift` is held in `ADJUST`,
+the modal plans the edit under the cursor (`plan_surface_edit`) on every move
+*and* on the Shift press itself, and records it in `state.surface_hover_*`: the
+surfaces it touches, whether it adds, flattens, drops or is refused, and the
+wording. The overlay tints exactly those surfaces and says the wording by the
+cursor (`_draw_surface_tooltip`), a refusal in red; `retop.toggle_surface`
+applies the recorded surface rather than raycasting again, so what was on
+screen is what happens. And a click that arrives as `DOUBLE_CLICK` -- any
+second press within Blender's double-click time -- is a press
+(`keymap.is_press`): nothing here answered it, so two quick Shift+clicks
+dropped the second one on the floor.
+
+**Tinted, not merely outlined** (cyan, which nothing else uses). An outline
+picks a surface out only if you can already tell which border is which, and on
+a real part you cannot, least of all for the small ones this exists to gather.
 `cad_display.patch_triangles` is the fill, cached per patch on the same
-fingerprint as everything else a draw handler reads. Depth-tested with the
-`_towards_viewer` nudge rather than drawn through the model, for the reason
-`cad_display_xray` is off by default: a tint that ignores depth paints the far
-side of a curved part over the near side. The keybind is advertised in the hint
-row **before anything is picked** -- it sits behind a modifier on a click,
-which is the one kind of gesture nobody finds on their own -- and carries the
-count once something is. **And holding the modifier answers for itself**: the
-surface under the cursor takes the same blue at a lighter alpha
-(`SURFACE_CANDIDATE_COLOR`, no outline), so the gesture is visible on the model
-rather than only in a line of text. Two levels of one colour rather than two
-colours: "taken" and "what the click would take" are the same kind of thing at
-different strengths, and a second hue would read as a third state. The
-candidate is a **surface**, so it is looked up with `patch_triangles(...,
-surfaces=True)` -- a composite has already swallowed the picked ones, and
-reading the patches would stop lighting anything up at the moment the gesture
-is in use. `state.surface_hover_face_id` carries it, written by the modal only
-while `event.shift` is down (a second raycast, and only on a mesh that already
-has a composite -- otherwise the hover's own answer *is* the surface).
-
-**The selection is not a list waiting to become a patch -- from the second
-pick on it *is* one, on the mesh.** `refresh_pending_composite` rebuilds the
-composite on every Shift+click and previews it, because `analyse` reads the
-mesh and nothing else, so there is no such thing as an ad-hoc one. Without it
-the viewport showed whichever single surface the cursor had last crossed, which
-is the one thing the gesture is not about: the question being asked is what the
-surfaces make *together*, and a grid over one of them answers it wrongly rather
-than not at all. `_set_hover` therefore stops regenerating while a pick is open
--- it still records the hovered id, which the click reads, and leaves the
-geometry alone -- and the overlay outlines the composite rather than the
-surfaces, whose ids no longer resolve.
-
-Written to the mesh means **every way out has to take it back off**:
-`discard_pending_composite`, called by `Esc`, by clicking another surface, by
-`exit_session_object` and by `end_session` -- in both of those *before* the
-state is cleared, since that is what still names the object. One left behind
-comes back as a patch nobody built the next time the object is entered. Undo is
-the exception that needs no work: the step has already put the mesh back, so
-`_on_undo_redo` drops only the scene's record of it, which is all a handler may
-write. `state.pending_composite_id` is that record, and it is what the click
-compares the hover against -- clicking the patch locks it in, clicking anything
-else abandons it. The way back from a patch already opened is
-`retop.split_patch`, a panel button on it.
+fingerprint as everything else a draw handler reads, depth-tested with the
+`_towards_viewer` nudge for the reason `cad_display_xray` is off by default.
+What the click would add takes the same blue at a lighter alpha, a detail
+magenta, a drop darkens, a refusal is red -- two levels of one colour for
+"taken" and "about to be taken", since a second hue would read as a third
+state. The surfaces under the cursor are looked up with `patch_triangles(...,
+surfaces=True)`: a composite has swallowed them, and reading the patches would
+stop lighting anything up at the moment the gesture is in use.
 
 **The preview may not cover the pick.** The tint is depth-tested and the
-preview is lifted over the surface, so a solid preview hid exactly what was
-being chosen. While `mesh_build.surface_pick_open` (PATCH phase, and a
-selection or a Shift candidate) the preview is drawn as `WIRE` and not in
-front; `refresh_preview_appearance` decides it, so every change to the
-selection, the Shift hover or the phase calls it. `_set_hover` holds the
-preview for *any* selection, not only a pending composite: with one surface
-picked it used to lay a grid over whichever surface the cursor crossed. Moving
-off the mesh with a pick open forgets the hover but keeps the preview, and
-**a click on empty space drops the pick** like `Esc`. Clicking another surface
-with one picked rebuilds the held hover before opening it, or the click would
-open that patch with the previous hover's generator and no preview.
+preview is lifted over the surface, so a solid preview hides exactly what is
+being chosen. While `mesh_build.surface_pick_open` (`ADJUST`, and Shift held
+over a surface) the preview is drawn as `WIRE` and not in front;
+`refresh_preview_appearance` decides it, so `update_surface_hover` calls it
+whenever that flips.
 
 **Deleting such a patch takes it apart as well as emptying it.**
 `RETOP_OT_delete_patch` ends with `dissolve_composite`, and that is not tidying
@@ -1297,10 +1353,10 @@ there are no faces left naming it.
 
 **And `retop.back` has to poll `clear_preview` before calling it.** An operator
 whose poll fails *raises*, out of the modal, which catches it and stops the
-session -- on the one key that exists to back out of things. The preview is
-empty in exactly the cases a pick leaves it empty (one surface picked, or a set
-nothing can be built over), so the unguarded call was not a rare path.
-`tests/test_patch_surfaces.py` pins both ends of it.
+session -- on the one key that exists to back out of things. It then calls
+`restore_reedit_removal` itself, which is idempotent, so a surface edit is put
+back even when there was no preview to clear. `tests/test_patch_surfaces.py`
+pins both ends of it.
 
 **Deleting a patch** (`X`, `RETOP_OT_delete_patch`) falls straight out of the
 re-edit model: picking a committed patch already took its faces out and
@@ -2527,9 +2583,7 @@ cannot be built is reported rather than prevented, and the span is allocated
 per sub-side so the corner inside a merged group stays a vertex neighbours can
 weld to -- a matched sub-side pinning its own share of that allocation.
 
-Not implemented yet: **ignoring a dissolved feature's shape** -- a patch still
-reprojects onto every polygon it covers, so one across a boss drapes over it
-rather than flattening it; **box-selecting** surfaces, which needs a
+Not implemented yet: **box-selecting** surfaces, which needs a
 screen-space selection over patches that does not exist here yet;
 **Ring with corner matching** (the two loops are paired by
 arc length, so a hole shaped very differently from the outer boundary distorts
@@ -2545,12 +2599,16 @@ integrity check** under it, which is shown to everyone because group ranges
 that have stopped lining up with the polygons make `polygon_face_ids` wrong
 everywhere without raising anything.
 
-Also implemented: **one patch over several CAD surfaces** (`Shift`+click in
-the surface-picking phase), so a feature the modelling history cut into five
+Also implemented: **one patch over several CAD surfaces** (`Shift`+click on
+the open patch), so a feature the modelling history cut into five
 faces can be retopologized as the one sheet it wants to be -- the borders
 between the surfaces dissolve, the patch keeps one id that commits and re-edits
 like any other, and a selection that cannot be built is refused at the click
 that would have broken it.
+
+Also implemented: **flattening details** (`D` while adjusting): surfaces of a
+multi-surface patch that the grid passes over on a cap across their rim
+instead of draping over them, for what a normal map will carry.
 
 Also implemented: **several matches on one N-Side patch**, since its sides no
 longer share a span (`nside.spoke_allocation`); and **cracked borders**, the

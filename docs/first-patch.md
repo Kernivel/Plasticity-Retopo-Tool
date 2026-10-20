@@ -32,6 +32,8 @@ Click a Plasticity-imported mesh.
 
 Hover the model. The patch under the cursor previews in orange, click to start working on it.
 
+If the preview already looks right, right-click instead. The patch is committed as it is and you go straight to the next one.
+
 <video autoplay loop muted playsinline poster="../assets/img/hover-patches.jpg">
   <source src="../assets/video/hover-patches.webm" type="video/webm">
 </video>

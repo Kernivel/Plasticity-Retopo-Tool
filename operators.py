@@ -1,3 +1,4 @@
+import json
 import sys
 
 import bpy
@@ -24,6 +25,9 @@ _SESSION_RUNNING: bool = False
 # Set by the undo/redo handler, consumed by the modal on its next event: the
 # handler may not touch a datablock. See "The undo handler defers" in CLAUDE.md.
 _undo_needs_reconcile: bool = False
+
+# Set by `retop.quick_commit`, consumed by the modal: only it holds the hover.
+_quick_commit_requested: bool = False
 
 
 def resolve_session_object(
@@ -671,8 +675,8 @@ def _generate_for_face(
             patchprep.group_side_points([prepared.sides[i] for i in run], counts)
             for run, counts in zip(groups, group_counts)]
 
-    bvh = (geometry.build_bvh_for_polygons(mesh, prepared.patch.poly_indices)
-           if state.reproject else None)
+    # Detail surfaces are capped over, not followed.
+    bvh = patchprep.reprojection_bvh(mesh, face_id) if state.reproject else None
     span_settings = {"span_u": span_u, "span_v": span_v, "span": span}
     if nside_spokes is not None:
         span_settings["spokes"] = nside_spokes
@@ -756,18 +760,23 @@ def _clear_reedit(state: state_mod.RetopPatchState) -> None:
 
 
 def keep_reedit_removal(context: bpy.types.Context) -> None:
-    """The re-edit was committed: the snapshot of the old patch isn't needed."""
+    """The re-edit was committed: the snapshot of the old patch isn't needed.
+
+    The open patch's surface edits are kept with it.
+    """
     state = context.scene.plasticity_retop
     if state.reedit_backup_mesh:
         mesh_build.drop_result_snapshot(state.reedit_backup_mesh)
     _clear_reedit(state)
+    keep_surface_edits(context)
 
 
 def restore_reedit_removal(context: bpy.types.Context) -> None:
-    """Put back the patch a re-edit took out. Every exit but a commit must
-    call this.
+    """Put back the patch a re-edit took out, and the composites a surface
+    edit changed. Every exit but a commit must call this.
     """
     state = context.scene.plasticity_retop
+    restore_surface_edits(context)
     if state.reedit_backup_mesh:
         mesh_build.restore_result_snapshot(state.reedit_result_object, state.reedit_backup_mesh)
         update_committed_count(context, bpy.data.objects.get(state.session_object_name)
@@ -1058,152 +1067,354 @@ def side_bubble_under_cursor(context: bpy.types.Context, event: bpy.types.Event)
 
 # --- One patch from several surfaces -----------------------------------------
 #
-# The assembly lives in `patch_data`. This is the session's half: what
-# Shift+click gathers, and writing a composite to the mesh.
+# The assembly lives in `patch_data`. This is the session's half: Shift+click
+# on the open patch adds a surface to it or drops one, and every exit that is
+# not a commit puts the mesh's composites back.
+# See "Surfaces are added to the open patch" in CLAUDE.md.
+
+# The most surfaces one Shift+click may pull in *between* the patch and the
+# surface clicked. Past that, the click is refused.
+MAX_BRIDGE_SURFACES = 3
+
+# The mesh properties a surface edit writes, restored as they were.
+_SURFACE_EDIT_PROPS = (patch_data.COMPOSITE_PROP, patch_data.COMPOSITE_ANCHORS_PROP,
+                       patch_data.COMPOSITE_DETAILS_PROP)
 
 
-def surface_selection(state: state_mod.RetopPatchState) -> list[int]:
-    """The surfaces Shift+click has gathered, in the order they were picked."""
-    return patch_data.parse_surface_selection(
-        getattr(state, "surface_selection", ""))
+class SurfaceEdit:
+    """What one Shift+click on a surface would do to the open patch."""
+
+    __slots__ = ("surfaces", "details", "touched", "kind", "message")
+
+    def __init__(
+        self,
+        surfaces: "list[int]",
+        details: "set[int]",
+        touched: "list[int]",
+        kind: str,
+        message: str,
+    ) -> None:
+        self.surfaces = surfaces    # the patch's surfaces afterwards
+        self.details = details      # which of them are flattened
+        self.touched = touched      # what the click adds, drops or switches
+        self.kind = kind            # 'ADD', 'DETAIL', 'DROP' or 'REFUSED'
+        self.message = message      # what it does, or why it is refused
+
+    @property
+    def refused(self) -> bool:
+        return self.kind == 'REFUSED'
 
 
-def set_surface_selection(
-    state: state_mod.RetopPatchState, face_ids: "list[int]"
-) -> None:
-    state.surface_selection = patch_data.format_surface_selection(face_ids)
+def _patch_source(state: state_mod.RetopPatchState) -> bpy.types.Object | None:
+    return (bpy.data.objects.get(state.source_object_name)
+            or bpy.data.objects.get(state.session_object_name))
 
 
-def toggle_patch_surface(
-    context: bpy.types.Context, obj: bpy.types.Object, face_id: int
+def patch_surface_list(obj: bpy.types.Object, face_id: int) -> list[int]:
+    """The Plasticity surfaces patch `face_id` covers: itself, or a composite's."""
+    return list(patch_data.analyse(obj.data).composites.get(face_id, [face_id]))
+
+
+def _surfaces_connected(obj: bpy.types.Object, surfaces: "list[int]") -> bool:
+    """Whether `surfaces` form one connected area."""
+    if not surfaces:
+        return False
+    patches = patch_data.analyse_surfaces(obj.data).patches
+    wanted = set(surfaces)
+    seen = {surfaces[0]}
+    queue = [surfaces[0]]
+    while queue:
+        patch = patches.get(queue.pop())
+        if patch is None:
+            continue
+        for neighbour in patch_data.patch_neighbour_ids(patch) & wanted:
+            if neighbour not in seen:
+                seen.add(neighbour)
+                queue.append(neighbour)
+    return seen == wanted
+
+
+def _surface_refusal(
+    obj: bpy.types.Object, face_id: int, surface_id: int, committed: "set[int]"
+) -> str:
+    """Why `surface_id` cannot join patch `face_id`, or ""."""
+    for other, surfaces in patch_data.read_composites(obj.data).items():
+        if other != face_id and surface_id in surfaces:
+            return (f"surface {surface_id} is part of another patch — "
+                    "re-open that one and drop it first")
+    if surface_id in committed:
+        return (f"surface {surface_id} is already retopologized — delete its patch first "
+                f"({keymap.describe('delete_patch')} while re-editing it)")
+    patch = patch_data.analyse_surfaces(obj.data).patches.get(surface_id)
+    if patch is None or not patch.boundary_loops:
+        return f"surface {surface_id} has no usable boundary"
+    return ""
+
+
+def _bridge_to(
+    obj: bpy.types.Object, face_id: int, surfaces: "list[int]", target: int,
+    committed: "set[int]",
+) -> "list[int] | None":
+    """The fewest surfaces joining `surfaces` to `target`, target excluded, or
+    None past MAX_BRIDGE_SURFACES.
+
+    Breadth-first through the surfaces' neighbours. Only surfaces that could
+    join the patch themselves are walked through.
+    """
+    patches = patch_data.analyse_surfaces(obj.data).patches
+    start = set(surfaces)
+    came_from: dict[int, int | None] = {s: None for s in start}
+    frontier = sorted(start)
+    for _depth in range(MAX_BRIDGE_SURFACES + 1):
+        following = []
+        for current in frontier:
+            patch = patches.get(current)
+            if patch is None:
+                continue
+            for neighbour in sorted(patch_data.patch_neighbour_ids(patch)):
+                if neighbour in came_from:
+                    continue
+                came_from[neighbour] = current
+                if neighbour == target:
+                    path = []
+                    step = current
+                    while step is not None and step not in start:
+                        path.append(step)
+                        step = came_from[step]
+                    return list(reversed(path))
+                if not _surface_refusal(obj, face_id, neighbour, committed):
+                    following.append(neighbour)
+        frontier = following
+    return None
+
+
+def plan_surface_edit(
+    state: state_mod.RetopPatchState, obj: bpy.types.Object, surface_id: int
+) -> SurfaceEdit:
+    """What Shift+click on `surface_id` would do to the open patch.
+
+    One of its surfaces: drop it, or switch it between followed and flattened
+    when `surface_detail_mode` disagrees with it. Another one: add it, with the
+    surfaces in between when it does not touch the patch.
+    """
+    face_id = state.active_face_id
+    analysis = patch_data.analyse(obj.data)
+    surfaces = list(analysis.composites.get(face_id, [face_id]))
+    details = set(analysis.composite_details.get(face_id, ()))
+    as_detail = bool(getattr(state, "surface_detail_mode", False))
+
+    def refuse(reason: str) -> SurfaceEdit:
+        return SurfaceEdit(surfaces, details, [surface_id], 'REFUSED', reason)
+
+    if surface_id in surfaces:
+        if (surface_id in details) != as_detail:
+            switched = details ^ {surface_id}
+            if switched.issuperset(surfaces):
+                return refuse("at least one surface of the patch has to be followed")
+            return SurfaceEdit(
+                surfaces, switched, [surface_id], 'DETAIL' if as_detail else 'ADD',
+                f"Flatten surface {surface_id}" if as_detail
+                else f"Follow surface {surface_id} again")
+        if len(surfaces) == 1:
+            return refuse("it is the patch's only surface")
+        remaining = [s for s in surfaces if s != surface_id]
+        if not _surfaces_connected(obj, remaining):
+            return refuse("dropping it would cut the patch in two")
+        kept_details = details - {surface_id}
+        if kept_details.issuperset(remaining):
+            return refuse("at least one surface of the patch has to be followed")
+        return SurfaceEdit(remaining, kept_details, [surface_id], 'DROP',
+                           f"Drop surface {surface_id}")
+
+    committed = mesh_build.committed_face_ids(obj)
+    reason = _surface_refusal(obj, face_id, surface_id, committed)
+    if reason:
+        return refuse(reason)
+    bridge = _bridge_to(obj, face_id, surfaces, surface_id, committed)
+    if bridge is None:
+        return refuse("it is too far from the patch — add the surfaces in between first")
+
+    added = bridge + [surface_id]
+    message = f"Add surface {surface_id}"
+    if bridge:
+        message += f" and the {len(bridge)} between"
+    return SurfaceEdit(surfaces + added, details | set(added) if as_detail else details,
+                       added, 'DETAIL' if as_detail else 'ADD',
+                       message + (", flattened" if as_detail else ""))
+
+
+def _remember_surface_origin(state: state_mod.RetopPatchState, obj: bpy.types.Object) -> None:
+    """Record the mesh's composites before the open patch's first surface edit."""
+    if state.surface_edit_origin:
+        return
+    state.surface_edit_origin = json.dumps({
+        "face_id": state.active_face_id,
+        "props": {name: obj.data.get(name) for name in _SURFACE_EDIT_PROPS},
+    })
+
+
+def _write_surface_props(obj: bpy.types.Object, props: "dict[str, str | None]") -> None:
+    for name in _SURFACE_EDIT_PROPS:
+        value = props.get(name)
+        if value:
+            obj.data[name] = value
+        elif obj.data.get(name) is not None:
+            del obj.data[name]
+
+
+def _surface_origin(state: state_mod.RetopPatchState) -> "dict | None":
+    try:
+        return json.loads(state.surface_edit_origin) if state.surface_edit_origin else None
+    except (TypeError, ValueError):
+        return None
+
+
+def restore_surface_edits(context: bpy.types.Context) -> None:
+    """Put the composites back as they were before the open patch was edited.
+
+    Every exit but a commit, a delete or a split calls this, through
+    `restore_reedit_removal`.
+    """
+    state = context.scene.plasticity_retop
+    origin = _surface_origin(state)
+    state.surface_edit_origin = ""
+    obj = _patch_source(state)
+    if origin is None or obj is None or obj.type != 'MESH':
+        return
+    _write_surface_props(obj, origin.get("props") or {})
+
+
+def keep_surface_edits(context: bpy.types.Context) -> None:
+    """The open patch's surfaces are final. A patch it replaced forgets its
+    settings, since its surfaces now belong to this one."""
+    state = context.scene.plasticity_retop
+    origin = _surface_origin(state)
+    state.surface_edit_origin = ""
+    obj = _patch_source(state)
+    if origin is None or obj is None:
+        return
+    replaced = origin.get("face_id")
+    if isinstance(replaced, int) and replaced != state.active_face_id:
+        mesh_build.forget_patch_settings(obj, replaced)
+
+
+def apply_surface_edit(
+    context: bpy.types.Context, obj: bpy.types.Object, edit: SurfaceEdit
 ) -> tuple[bool, str]:
-    """Add `face_id` to the surfaces this patch will be built from, or take it
-    back out.
+    """Rebuild the open patch over `edit.surfaces` and regenerate it.
+
+    One surface is that surface's own patch. Several are a new composite; the
+    old one is dropped, and its id is never reissued.
+    Nothing that can be built: the mesh is put back and the edit refused.
+    """
+    if edit.refused:
+        return False, edit.message
+    state = context.scene.plasticity_retop
+    mesh = obj.data
+    _remember_surface_origin(state, obj)
+    before = {name: mesh.get(name) for name in _SURFACE_EDIT_PROPS}
+    old_id = state.active_face_id
+
+    composites = patch_data.read_composites(mesh)
+    details = patch_data.read_composite_details(mesh)
+    # Never reissue an id a stored composite or a result face still carries,
+    # including the snapshot a re-edit took out.
+    taken = dict(composites)
+    taken.update((fid, []) for fid in mesh_build.committed_face_ids(obj) if fid < 0)
+    if old_id < 0:
+        taken[old_id] = []
+    new_id = (edit.surfaces[0] if len(edit.surfaces) == 1
+              else patch_data.next_composite_id(taken))
+    composites.pop(old_id, None)
+    details.pop(old_id, None)
+    if len(edit.surfaces) > 1:
+        composites[new_id] = list(edit.surfaces)
+        details[new_id] = [s for s in edit.surfaces if s in edit.details]
+    patch_data.write_composites(mesh, composites, details)
+
+    if not _reopen_active_as(context, obj, new_id):
+        _write_surface_props(obj, before)
+        _reopen_active_as(context, obj, old_id)
+        return False, "nothing can be built over those surfaces together"
+    return True, edit.message
+
+
+def _reopen_active_as(context: bpy.types.Context, obj: bpy.types.Object, face_id: int) -> bool:
+    """Make `face_id` the open patch without leaving ADJUST.
+
+    Like `set_active_patch` minus the re-edit: a re-edit already open stays
+    open. Per-side choices are cleared, since the sides changed.
+    """
+    state = context.scene.plasticity_retop
+    state.side_overrides = ""
+    state.side_groups = ""
+    state.ngon_group_counts = ""
+    state.hovered_side = -1
+    state.copy_source_face_id = -1
+    state.copy_source_swapped = False
+    preview = _generate_for_face(context, obj, face_id)
+    if preview is None:
+        return False
+    state.active_face_id = face_id
+    state.generator_name = preview.generator.name
+    state.num_sides = preview.num_sides
+    state.num_loops = preview.num_loops
+    state.span_u, state.span_v, state.span = preview.spans
+    return True
+
+
+def edit_patch_surface(
+    context: bpy.types.Context, obj: bpy.types.Object, surface_id: int
+) -> tuple[bool, str]:
+    """Shift+click: add `surface_id` to the open patch, drop it, or switch it.
 
     Returns (changed, message) -- the message is the refusal when it did not.
     """
     state = context.scene.plasticity_retop
-    selection = surface_selection(state)
-
-    if face_id in selection:
-        selection.remove(face_id)
-        set_surface_selection(state, selection)
-        refresh_pending_composite(context, obj)
-        mesh_build.refresh_preview_appearance(context)
-        return True, (f"Dropped surface {face_id} — {len(selection)} selected"
-                      if selection else "Surface selection cleared")
-
-    # Already inside another composite: it must be split first.
-    for other, surfaces in patch_data.read_composites(obj.data).items():
-        if other != state.pending_composite_id and face_id in surfaces:
-            return False, (f"surface {face_id} is already part of another patch — "
-                           "split that one apart first")
-
-    # Already committed: its faces would never be deleted under the new id.
-    if mesh_build.is_patch_committed(obj, face_id):
-        return False, (f"surface {face_id} is already retopologized — delete its "
-                       "patch first (X while re-editing it)")
-
-    # The raw surfaces: the selection is kept in surface ids.
-    analysis = patch_data.analyse_surfaces(obj.data)
-    patch = analysis.patches.get(face_id)
-    if patch is None or not patch.boundary_loops:
-        return False, f"surface {face_id} has no usable boundary"
-
-    # Contiguity is checked at each click, so the refusal names the surface.
-    if selection and not patch_data.patch_neighbour_ids(patch).intersection(selection):
-        return False, ("that surface does not touch the selection — one patch has to "
-                       "be one connected area")
-
-    selection.append(face_id)
-    set_surface_selection(state, selection)
-    refresh_pending_composite(context, obj)
+    changed, message = apply_surface_edit(
+        context, obj, plan_surface_edit(state, obj, surface_id))
+    # The cursor has not moved: what the next click would do, from here.
+    record_surface_hover(state, obj, surface_id)
     mesh_build.refresh_preview_appearance(context)
-    return True, f"{len(selection)} surfaces selected"
+    return changed, message
 
 
-def refresh_pending_composite(
-    context: bpy.types.Context, obj: bpy.types.Object
-) -> int:
-    """Rebuild the patch the picked surfaces make, and preview it. Returns its
-    id, or -1 when fewer than two are picked.
-
-    From the second pick on, the selection is a composite written to the mesh.
-    Every way out of the pick must call `discard_pending_composite`.
-    """
-    state = context.scene.plasticity_retop
-    # Always taken apart first, then rebuilt from the surface ids.
-    _drop_pending_composite(context, obj)
-
-    selection = surface_selection(state)
-    if len(selection) < 2:
-        mesh_build.clear_preview_object()
-        return -1
-
-    composite_id, _message = build_composite(context, obj, selection)
-    if composite_id is None:
-        return -1
-
-    state.pending_composite_id = composite_id
-    if _generate_for_face(context, obj, composite_id) is None:
-        # Nothing can be built over them. The selection stays.
-        mesh_build.clear_preview_object()
-    return composite_id
-
-
-def _drop_pending_composite(
-    context: bpy.types.Context, obj: bpy.types.Object | None
+def record_surface_hover(
+    state: state_mod.RetopPatchState, obj: bpy.types.Object, surface_id: int
 ) -> None:
-    """Take the pending composite off the mesh, if there is one."""
-    state = context.scene.plasticity_retop
-    composite_id = state.pending_composite_id
-    state.pending_composite_id = -1
-    if composite_id == -1 or obj is None or obj.type != 'MESH':
+    """Record what Shift+click on `surface_id` would do."""
+    edit = plan_surface_edit(state, obj, surface_id)
+    state.surface_hover_face_id = surface_id
+    state.surface_hover_take = patch_data.format_surface_selection(edit.touched)
+    state.surface_hover_kind = edit.kind
+    state.surface_hover_note = edit.message
+
+
+def clear_surface_hover(state: state_mod.RetopPatchState) -> None:
+    """Forget what Shift+click would take. Writes nothing when there is nothing."""
+    if state.surface_hover_face_id == -1 and not state.surface_hover_kind:
         return
-    composites = patch_data.read_composites(obj.data)
-    if composites.pop(composite_id, None) is not None:
-        patch_data.write_composites(obj.data, composites)
+    state.surface_hover_face_id = -1
+    state.surface_hover_take = ""
+    state.surface_hover_kind = ""
+    state.surface_hover_note = ""
 
 
-def discard_pending_composite(context: bpy.types.Context) -> None:
-    """Drop the picked surfaces and everything built from them.
-
-    Called by every exit that does not open the patch. No undo step: only a
-    mesh property changes.
-    """
+def update_surface_hover(
+    context: bpy.types.Context, event: bpy.types.Event, shift: bool
+) -> None:
+    """Record what Shift+click would do at the cursor, for the tint and the
+    tooltip. The click then applies exactly that surface."""
     state = context.scene.plasticity_retop
-    obj = bpy.data.objects.get(state.session_object_name)
-    _drop_pending_composite(context, obj)
-    state.surface_selection = ""
-    mesh_build.refresh_preview_appearance(context)
-
-
-def build_composite(
-    context: bpy.types.Context, obj: bpy.types.Object, face_ids: "list[int]"
-) -> tuple[int | None, str]:
-    """Write `face_ids` to the mesh as one composite patch and return its id.
-
-    Always flat: an existing composite in the selection is replaced by the new
-    one.
-    """
-    mesh = obj.data
-    analysis = patch_data.analyse(mesh)
-
-    surfaces: list[int] = []
-    for face_id in face_ids:
-        surfaces.extend(analysis.composites.get(face_id, [face_id]))
-    surfaces = list(dict.fromkeys(surfaces))
-    if len(surfaces) < 2:
-        return None, "a patch needs at least two surfaces to be built from several"
-
-    composites = patch_data.read_composites(mesh)
-    # Allocated before the old ones are dropped: never reissue an id.
-    composite_id = patch_data.next_composite_id(composites)
-    for face_id in face_ids:
-        composites.pop(face_id, None)
-    composites[composite_id] = surfaces
-    patch_data.write_composites(mesh, composites)
-    return composite_id, f"One patch from {len(surfaces)} surfaces"
+    obj = _patch_source(state)
+    was_open = mesh_build.surface_pick_open(state)
+    surface_id = surface_under_cursor(context, event, obj) if shift else -1
+    if surface_id == -1 or obj is None:
+        clear_surface_hover(state)
+    elif surface_id != state.surface_hover_face_id or not state.surface_hover_kind:
+        record_surface_hover(state, obj, surface_id)
+    if mesh_build.surface_pick_open(state) != was_open:
+        mesh_build.refresh_preview_appearance(context)
 
 
 def split_composite(
@@ -1245,22 +1456,21 @@ def dissolve_composite(obj: bpy.types.Object, composite_id: int) -> int:
     return len(surfaces)
 
 
+def _shift_held(event: bpy.types.Event) -> bool | None:
+    """Whether Shift is now held, when `event` is Shift itself; else None."""
+    if event.type not in {'LEFT_SHIFT', 'RIGHT_SHIFT'}:
+        return None
+    return event.value == 'PRESS'
+
+
 def surface_under_cursor(
     context: bpy.types.Context,
     event: bpy.types.Event,
     obj: bpy.types.Object | None,
-    face_id: int | None,
 ) -> int:
-    """The mesh's own surface under the cursor, or -1.
-
-    `obj`/`face_id` are the hovered patch. A second raycast only when the mesh
-    has a composite.
-    """
-    if obj is None or face_id is None:
+    """The raw Plasticity surface of `obj` under the cursor, or -1."""
+    if obj is None:
         return -1
-    if not patch_data.analyse(obj.data).composites:
-        return face_id
-
     origin, direction = ray_from_event(context, event)
     if origin is None:
         return -1
@@ -1274,6 +1484,13 @@ def composite_surfaces(obj: bpy.types.Object | None, face_id: int) -> list[int]:
     if obj is None or obj.type != 'MESH' or face_id >= 0:
         return []
     return list(patch_data.analyse(obj.data).composites.get(face_id, []))
+
+
+def composite_details(obj: bpy.types.Object | None, face_id: int) -> set[int]:
+    """The surfaces of `face_id` whose shape its patch ignores."""
+    if obj is None or obj.type != 'MESH' or face_id >= 0:
+        return set()
+    return set(patch_data.analyse(obj.data).composite_details.get(face_id, ()))
 
 
 def load_patch_choices(
@@ -1379,11 +1596,9 @@ def end_session(context: bpy.types.Context, push: bool = True) -> None:
     mesh_build.remove_preview_object()
     overlay.hover_committed = False
     overlay.cursor_window = None
-    # Roll back an unfinished re-edit.
+    # Roll back an unfinished re-edit and its surface edits, before the state
+    # that names the object is cleared.
     restore_reedit_removal(context)
-    # And a pending composite, before the state that names the object is
-    # cleared.
-    discard_pending_composite(context)
 
     # Clear the state before refreshing: the look derives from it.
     state.session_active = False
@@ -1393,7 +1608,7 @@ def end_session(context: bpy.types.Context, push: bool = True) -> None:
     state.generator_name = ""
     state.num_sides = 0
     state.editing_committed = False
-    state.surface_hover_face_id = -1
+    clear_surface_hover(state)
     _clear_match_state(state)
 
     mesh_build.refresh_result_appearance(context)
@@ -1470,8 +1685,6 @@ def exit_session_object(context: bpy.types.Context) -> None:
     state = context.scene.plasticity_retop
     mesh_build.clear_preview_object()
     restore_reedit_removal(context)  # same rule as end_session
-    # And the pending composite.
-    discard_pending_composite(context)
 
     # Same ordering rule as end_session: state first, then refresh.
     state.session_object_name = ""
@@ -1515,7 +1728,8 @@ def phase_status(phase: str) -> str:
                   f"{key('back')}: end session")
     elif phase == 'PATCH':
         status = ("Pick a surface   |   Click: choose a patch (an already retopped one to "
-                  f"re-edit it)   |   {key('back')}: leave this object")
+                  f"re-edit it)   |   {key('quick_commit')}: commit it as previewed   |   "
+                  f"{key('back')}: leave this object")
     elif phase == 'ADJUST':
         status = (f"Adjust spans in the Retop panel   |   {key('commit')}: commit   |   "
                   f"{key('back')}: discard")
@@ -1550,6 +1764,8 @@ class RETOP_OT_session(bpy.types.Operator):
     _hover_spans = None
     _hover_committed = False
     _hover_ngon = False
+    # (object name, source signature) last seen by `_watch_source`.
+    _watched_source = None
     _timer = None
     _last_phase = ""  # what the modal last set its cursor and status for
     # None until the first mouse move (see _update_cursor).
@@ -1620,13 +1836,7 @@ class RETOP_OT_session(bpy.types.Operator):
     def _set_hover(
         self, context: bpy.types.Context, obj: bpy.types.Object, face_id: int
     ) -> bool:
-        # While surfaces are being picked, record the hover but never touch the
-        # preview: it shows the patch they make.
         state = context.scene.plasticity_retop
-        if state.pending_composite_id != -1 or surface_selection(state):
-            self._hover_obj = obj
-            self._hover_face_id = face_id
-            return True
         load_patch_choices(state, obj, face_id)
         preview = _generate_for_face(context, obj, face_id)
         if preview is None:
@@ -1641,37 +1851,6 @@ class RETOP_OT_session(bpy.types.Operator):
         self._hover_ngon = preview.ngon
         # For the overlay's "Re-edit patch" hint.
         overlay.hover_committed = preview.committed
-        return True
-
-    def _open_composite(self, context: bpy.types.Context, composite_id: int) -> bool:
-        """Lock in the patch the picked surfaces already make.
-
-        A composite that cannot be generated is taken back apart.
-        """
-        state = context.scene.plasticity_retop
-        obj = bpy.data.objects.get(state.session_object_name)
-        if obj is None:
-            return False
-
-        surfaces = len(surface_selection(state))
-        generator, _sides, _propagated = set_active_patch(context, obj, composite_id)
-        if generator is None:
-            discard_pending_composite(context)
-            self._clear_hover(context)
-            self.report({'WARNING'},
-                        "Those surfaces have no usable boundary together — undone")
-            return False
-
-        # The composite is the patch now: it is no longer pending.
-        state.pending_composite_id = -1
-        set_surface_selection(state, [])
-        state.session_phase = 'ADJUST'
-        mesh_build.refresh_preview_appearance(context)
-        self._set_typed("")
-        self._apply_phase_ui(context)
-        # Its own undo step.
-        push_undo("Retop: one patch from several surfaces")
-        self.report({'INFO'}, f"One patch over {surfaces} surfaces — {generator}")
         return True
 
     def _clear_hover(self, context: bpy.types.Context) -> None:
@@ -1729,7 +1908,7 @@ class RETOP_OT_session(bpy.types.Operator):
             state.copy_hover_face_id = -1
             return {'RUNNING_MODAL'}
 
-        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+        if event.type == 'LEFTMOUSE' and keymap.is_press(event):
             # Through `_dispatch_bound`: the first action whose poll passes.
             if self._dispatch_bound(context, event):
                 return {'RUNNING_MODAL'}
@@ -1755,7 +1934,7 @@ class RETOP_OT_session(bpy.types.Operator):
                 else _copy_source_under_cursor(context, event))
             return {'RUNNING_MODAL'}
 
-        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+        if event.type == 'LEFTMOUSE' and keymap.is_press(event):
             # On a side: the `pin_neighbour` binding. On nothing: fall through
             # to the commit fallback.
             if state.hovered_side == -1:
@@ -1951,7 +2130,7 @@ class RETOP_OT_session(bpy.types.Operator):
             return {'CANCELLED'}
 
     def _modal(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
-        global _undo_needs_reconcile
+        global _undo_needs_reconcile, _quick_commit_requested
 
         state = context.scene.plasticity_retop
 
@@ -1980,8 +2159,8 @@ class RETOP_OT_session(bpy.types.Operator):
             # Only when leaving a patch: entering ADJUST keeps the preview.
             if state.session_phase in {'PATCH', 'OBJECT'}:
                 self._clear_hover(context)
-                # Otherwise stale until the next mouse move.
-                state.surface_hover_face_id = -1
+            # Otherwise stale until the next mouse move.
+            clear_surface_hover(state)
             self._cursor_in_viewport = None
             self._apply_phase_ui(context)
             mesh_build.refresh_preview_appearance(context)
@@ -1991,6 +2170,9 @@ class RETOP_OT_session(bpy.types.Operator):
             return self._modal_tweak(context, event)
 
         if event.type == 'TIMER':
+            # The timer, not the mouse: a Refresh is clicked in the panel.
+            if context.mode == 'OBJECT':
+                self._watch_source(context)
             return {'PASS_THROUGH'}
 
         # Outside Object Mode, the viewport is Blender's.
@@ -2018,16 +2200,36 @@ class RETOP_OT_session(bpy.types.Operator):
         # the 3D view's WINDOW region" in CLAUDE.md.
         if not over_viewport:
             state.hovered_side = -1
-            state.surface_hover_face_id = -1
+            if state.surface_hover_face_id != -1:
+                clear_surface_hover(state)
+                mesh_build.refresh_preview_appearance(context)
             return {'PASS_THROUGH'}
 
         # The session's keys, dispatched from here (see keymap.py). Clicks are
         # resolved by the picker below.
         if event.type not in {'LEFTMOUSE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
+            # Only a request made by this very event counts.
+            _quick_commit_requested = False
             if self._dispatch_bound(context, event):
+                if _quick_commit_requested:
+                    _quick_commit_requested = False
+                    self._quick_commit_hover(context)
                 return {'RUNNING_MODAL'}
 
         if state.session_phase == 'ADJUST':
+            # Shift shows what Shift+click would take, on the mesh.
+            if not state.corner_edit:
+                shift = _shift_held(event)
+                if (event.type == 'MOUSEMOVE' or shift is not None
+                        or (state.surface_hover_face_id != -1 and not event.shift)):
+                    update_surface_hover(context, event,
+                                         event.shift if shift is None else shift)
+                if (event.type == 'MOUSEMOVE' and event.shift) or shift:
+                    # No side or copy hover under a surface pick.
+                    state.hovered_side = -1
+                    state.copy_hover_face_id = -1
+                    return {'RUNNING_MODAL'}
+
             # The corner editor owns the mouse while open.
             if state.corner_edit:
                 consumed = self._modal_corners(context, event)
@@ -2041,10 +2243,10 @@ class RETOP_OT_session(bpy.types.Operator):
                     return consumed
 
             # Numeric entry, not remappable.
-            if event.value == 'PRESS' and self._handle_typed_digit(context, event):
+            if keymap.is_press(event) and self._handle_typed_digit(context, event):
                 return {'RUNNING_MODAL'}
 
-            if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            if event.type == 'LEFTMOUSE' and keymap.is_press(event):
                 # A modified click is a binding: dispatch it before the commit
                 # fallback.
                 if self._dispatch_bound(context, event):
@@ -2066,29 +2268,16 @@ class RETOP_OT_session(bpy.types.Operator):
             if obj is not None and session_obj is not None and obj != session_obj:
                 obj, face_id = None, None
 
-            # What Shift+click would take, while Shift is held.
-            was_picking = mesh_build.surface_pick_open(state)
-            state.surface_hover_face_id = (
-                surface_under_cursor(context, event, obj, face_id)
-                if event.shift else -1)
-            if mesh_build.surface_pick_open(state) != was_picking:
-                mesh_build.refresh_preview_appearance(context)
-
             if obj is not None and face_id is not None:
                 if face_id != self._hover_face_id or obj != self._hover_obj:
                     if not self._keeps_current_hover(context, event, distance):
                         if not self._set_hover(context, obj, face_id):
                             self._clear_hover(context)
             elif self._hover_face_id is not None:
-                if surface_selection(state):
-                    # Keep the pick's preview when leaving the mesh.
-                    self._hover_obj = None
-                    self._hover_face_id = None
-                else:
-                    self._clear_hover(context)
+                self._clear_hover(context)
             return {'RUNNING_MODAL'}
 
-        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+        if event.type == 'LEFTMOUSE' and keymap.is_press(event):
             if state.session_phase == 'OBJECT':
                 obj, _face_id, _distance = _raycast_patch(context, event)
                 if obj is None:
@@ -2099,72 +2288,112 @@ class RETOP_OT_session(bpy.types.Operator):
                 self.report({'INFO'}, f"Retopping {obj.name}")
                 return {'RUNNING_MODAL'}
 
-            # A modified click is a binding (Shift gathers a surface).
+            # A modified click is a binding.
             if self._dispatch_bound(context, event):
                 return {'RUNNING_MODAL'}
 
             if self._hover_face_id is None:
-                # A click on empty space abandons a pick, like Esc does.
-                if surface_selection(state):
-                    discard_pending_composite(context)
-                    self._clear_hover(context)
-                    self.report({'INFO'}, "Surface selection cleared")
                 return {'RUNNING_MODAL'}
 
-            # Clicking a gathered surface opens them all; clicking another
-            # abandons the pick and opens that one.
-            pending = state.pending_composite_id
-            if pending != -1:
-                # Rebuild the hover after abandoning: it was held.
-                if self._hover_face_id == pending:
-                    self._open_composite(context, pending)
-                    return {'RUNNING_MODAL'}
-                discard_pending_composite(context)
-                if (self._hover_obj is None or self._hover_face_id is None
-                        or not self._set_hover(context, self._hover_obj,
-                                               self._hover_face_id)):
-                    self._clear_hover(context)
-                    return {'RUNNING_MODAL'}
-            elif surface_selection(state):
-                # One surface picked: abandon it and rebuild the hover.
-                set_surface_selection(state, [])
-                mesh_build.refresh_preview_appearance(context)
-                if (self._hover_obj is None
-                        or not self._set_hover(context, self._hover_obj,
-                                               self._hover_face_id)):
-                    self._clear_hover(context)
-                    return {'RUNNING_MODAL'}
-
-            state.active_face_id = self._hover_face_id
-            state.generator_name = self._hover_generator_name
-            state.num_sides = self._hover_num_sides
-            state.num_loops = self._hover_num_loops
-            state.source_object_name = self._hover_obj.name
-            state.span_u, state.span_v, state.span = self._hover_spans
-            # Per-side matches belong to the patch they were picked on.
-            state.side_overrides = ""
-            state.hovered_side = -1
-            # A patch committed as an n-gon reopens in n-gon mode.
-            state.ngon_mode = self._hover_ngon
-            state.editing_committed = self._hover_committed
-            state.session_phase = 'ADJUST'
-            self._set_typed("")
-            self._apply_phase_ui(context)
-
-            if self._hover_committed:
-                # The hover already built the grid: remove the old faces.
-                removed = begin_reedit(context, self._hover_obj, self._hover_face_id)
-                self.report(
-                    {'INFO'} if removed else {'WARNING'},
-                    f"Re-editing patch {self._hover_face_id} "
-                    f"({self._hover_generator_name}) — removed {removed} old face(s)")
-            else:
-                self.report({'INFO'},
-                            f"Patch {self._hover_face_id} ({self._hover_generator_name})")
+            self._open_hover(context)
             return {'RUNNING_MODAL'}
 
         # Navigation passes through.
         return {'PASS_THROUGH'}
+
+    def _open_hover(self, context: bpy.types.Context) -> None:
+        """Open the hovered patch in ADJUST, as a left click does."""
+        state = context.scene.plasticity_retop
+        state.active_face_id = self._hover_face_id
+        state.generator_name = self._hover_generator_name
+        state.num_sides = self._hover_num_sides
+        state.num_loops = self._hover_num_loops
+        state.source_object_name = self._hover_obj.name
+        state.span_u, state.span_v, state.span = self._hover_spans
+        # Per-side matches belong to the patch they were picked on.
+        state.side_overrides = ""
+        state.hovered_side = -1
+        # A patch committed as an n-gon reopens in n-gon mode.
+        state.ngon_mode = self._hover_ngon
+        state.editing_committed = self._hover_committed
+        state.session_phase = 'ADJUST'
+        self._set_typed("")
+        self._apply_phase_ui(context)
+
+        if self._hover_committed:
+            # The hover already built the grid: remove the old faces.
+            removed = begin_reedit(context, self._hover_obj, self._hover_face_id)
+            self.report(
+                {'INFO'} if removed else {'WARNING'},
+                f"Re-editing patch {self._hover_face_id} "
+                f"({self._hover_generator_name}) — removed {removed} old face(s)")
+        else:
+            self.report({'INFO'},
+                        f"Patch {self._hover_face_id} ({self._hover_generator_name})")
+
+    def _quick_commit_hover(self, context: bpy.types.Context) -> None:
+        """Commit the hovered patch as previewed. Never a committed one."""
+        state = context.scene.plasticity_retop
+        if self._hover_face_id is None:
+            return
+        if self._hover_committed:
+            self.report({'WARNING'}, "Already committed: click it to re-edit")
+            return
+        face_id = self._hover_face_id
+        self._open_hover(context)
+        self._commit(context)
+        if state.active_face_id != -1:
+            return  # the commit failed: stay on the patch
+        state.session_phase = 'PATCH'
+        self._last_phase = 'PATCH'
+        self._clear_hover(context)
+        clear_surface_hover(state)
+        self._apply_phase_ui(context)
+        mesh_build.refresh_preview_appearance(context)
+        self.report({'INFO'}, f"Committed patch {face_id}")
+
+    def _watch_source(self, context: bpy.types.Context) -> None:
+        """Catch up when the source mesh changes under the session.
+
+        A Plasticity Refresh rewrites the mesh and may rename every face.
+        """
+        state = context.scene.plasticity_retop
+        obj = bpy.data.objects.get(state.session_object_name)
+        if state.session_phase not in {'PATCH', 'ADJUST'} or not _is_plasticity_mesh(obj):
+            self._watched_source = None
+            return
+        watched = (obj.name, mesh_build.source_signature(obj.data))
+        previous = self._watched_source
+        self._watched_source = watched
+        if previous is None or previous[0] != watched[0] or previous == watched:
+            return
+        self._catch_up_with_source(context, obj)
+
+    def _catch_up_with_source(
+        self, context: bpy.types.Context, obj: bpy.types.Object
+    ) -> None:
+        """Drop what describes the old mesh, then re-read the patch tracking."""
+        state = context.scene.plasticity_retop
+        if state.session_phase == 'ADJUST':
+            # Its face id may be gone: discard, as Esc would.
+            _close_corner_editor(state)
+            if bpy.ops.retop.clear_preview.poll():
+                bpy.ops.retop.clear_preview()
+            restore_reedit_removal(context)
+            state.active_face_id = -1
+            state.session_phase = 'PATCH'
+            self._last_phase = 'PATCH'
+        self._set_typed("")
+        self._clear_hover(context)
+        clear_surface_hover(state)
+        _clear_match_state(state)
+        faces, corners, composites = mesh_build.reconcile_patch_tracking(context, obj)
+        update_committed_count(context, obj)
+        self._apply_phase_ui(context)
+        mesh_build.refresh_preview_appearance(context)
+        if faces or corners or composites:
+            push_undo(f"Retop: re-read {obj.name}")
+        self.report({'INFO'}, f"{obj.name} changed: patches re-read")
 
     def invoke(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
         global _SESSION_RUNNING
@@ -2229,7 +2458,9 @@ class RETOP_OT_commit_patch(bpy.types.Operator):
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
         state = context.scene.plasticity_retop
+        # An open patch only: a hover preview has no active face id.
         return (not state.corner_edit and mesh_build.has_preview()
+                and state.active_face_id != -1
                 and state.source_object_name in bpy.data.objects)
 
     def execute(self, context: bpy.types.Context) -> set[str]:
@@ -2279,6 +2510,24 @@ class RETOP_OT_commit_patch(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class RETOP_OT_quick_commit(bpy.types.Operator):
+    """Commit the hovered patch as previewed, without opening it."""
+    bl_idname = "retop.quick_commit"
+    bl_label = "Commit Hovered Patch"
+    bl_description = "Commit the patch under the cursor as previewed, skipping the adjust step"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return _in_phase(context, 'PATCH') and mesh_build.has_preview()
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        # Asks the modal, which holds the hover.
+        global _quick_commit_requested
+        _quick_commit_requested = True
+        return {'FINISHED'}
+
+
 class RETOP_OT_clear_preview(bpy.types.Operator):
     bl_idname = "retop.clear_preview"
     bl_label = "Clear Preview"
@@ -2288,8 +2537,9 @@ class RETOP_OT_clear_preview(bpy.types.Operator):
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
         state = context.scene.plasticity_retop
-        # Also during a re-edit with an empty preview, to roll it back.
-        return mesh_build.has_preview() or state.editing_committed
+        # Also with an empty preview, to roll back a re-edit or surface edits.
+        return (mesh_build.has_preview() or state.editing_committed
+                or bool(state.surface_edit_origin))
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         mesh_build.clear_preview_object()
@@ -2677,41 +2927,70 @@ class RETOP_OT_toggle_surface(bpy.types.Operator):
     Clicking any gathered surface opens them all as one patch.
     """
     bl_idname = "retop.toggle_surface"
-    bl_label = "Add Surface To Patch"
-    bl_description = ("Add the surface under the cursor to the ones the next patch will be "
-                      "built from, or take it back out. Click any selected surface to open "
-                      "them as one patch")
+    bl_label = "Add / Drop Surface"
+    bl_description = ("Add the surface under the cursor to the open patch, with any surfaces "
+                      "between them, or drop it when it is already part of it")
     bl_options = {'REGISTER'}
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
-        return _in_phase(context, 'PATCH')
+        state = context.scene.plasticity_retop
+        return _in_phase(context, 'ADJUST') and state.active_face_id != -1
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         state = context.scene.plasticity_retop
-        obj = bpy.data.objects.get(state.session_object_name)
+        obj = _patch_source(state)
         if obj is None:
             return {'CANCELLED'}
 
-        # The pointer the modal left: a dispatched operator gets no event.
-        cursor = overlay.cursor_window
-        origin, direction = (ray_from_window(context, cursor[0], cursor[1])
-                             if cursor is not None else (None, None))
-        if origin is None:
-            self.report({'WARNING'}, "Cursor is not over the viewport")
-            return {'CANCELLED'}
+        # The surface the tint showed, so the click takes what was on screen.
+        face_id = state.surface_hover_face_id
+        if face_id == -1:
+            # The pointer the modal left: a dispatched operator gets no event.
+            cursor = overlay.cursor_window
+            origin, direction = (ray_from_window(context, cursor[0], cursor[1])
+                                 if cursor is not None else (None, None))
+            if origin is None:
+                self.report({'WARNING'}, "Cursor is not over the viewport")
+                return {'CANCELLED'}
+            hit_obj, hit_id, _distance = _raycast_patch_ray(
+                context, origin, direction, space=context.space_data, surfaces=True)
+            if hit_id is None or hit_obj != obj:
+                self.report({'WARNING'}, "No surface of this object under the cursor")
+                return {'CANCELLED'}
+            face_id = hit_id
 
-        # The raw surface, not the patch over it.
-        hit_obj, face_id, _distance = _raycast_patch_ray(
-            context, origin, direction, space=context.space_data, surfaces=True)
-        if face_id is None or hit_obj != obj:
-            self.report({'WARNING'}, "No surface of this object under the cursor")
-            return {'CANCELLED'}
-
-        changed, message = toggle_patch_surface(context, obj, face_id)
+        changed, message = edit_patch_surface(context, obj, face_id)
         self.report({'INFO'} if changed else {'WARNING'},
-                    message if changed else f"Can't add that surface: {message}")
+                    message if changed else f"Can't change the patch: {message}")
         return {'FINISHED'} if changed else {'CANCELLED'}
+
+
+class RETOP_OT_toggle_detail_mode(bpy.types.Operator):
+    """Switch what Shift+click gathers: surfaces the patch follows, or details
+    it passes over."""
+    bl_idname = "retop.toggle_detail_mode"
+    bl_label = "Flatten Details"
+    bl_description = ("Switch what Shift+click gathers: surfaces the patch follows, or small "
+                      "details it passes over as if they were not there -- for what a normal "
+                      "map will carry. Shift+click a picked surface to switch it")
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return _in_phase(context, 'ADJUST')
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        state = context.scene.plasticity_retop
+        state.surface_detail_mode = not state.surface_detail_mode
+        # The hover's plan depends on the mode.
+        obj = _patch_source(state)
+        if state.surface_hover_face_id != -1 and obj is not None:
+            record_surface_hover(state, obj, state.surface_hover_face_id)
+        self.report({'INFO'}, ("Shift+click adds details the patch passes over"
+                               if state.surface_detail_mode
+                               else "Shift+click adds surfaces the patch follows"))
+        return {'FINISHED'}
 
 
 class RETOP_OT_split_patch(bpy.types.Operator):
@@ -2740,6 +3019,8 @@ class RETOP_OT_split_patch(bpy.types.Operator):
         if not done:
             self.report({'WARNING'}, f"Can't split this patch: {message}")
             return {'CANCELLED'}
+        # Final, like a commit: the discard below must not put it back.
+        state.surface_edit_origin = ""
 
         # The open patch no longer exists: back to picking.
         if bpy.ops.retop.clear_preview.poll():
@@ -2936,7 +3217,7 @@ class RETOP_OT_mirror(bpy.types.Operator):
             overlay.mirror_cursor = (event.mouse_x, event.mouse_y)
             _tag_viewports_redraw(context)
             return {'RUNNING_MODAL'}
-        if event.value != 'PRESS' or event.type in {
+        if not keymap.is_press(event) or event.type in {
                 'TIMER',
                 'LEFT_ALT', 'RIGHT_ALT', 'LEFT_SHIFT', 'RIGHT_SHIFT',
                 'LEFT_CTRL', 'RIGHT_CTRL', 'OSKEY'}:
@@ -3542,18 +3823,13 @@ class RETOP_OT_back(bpy.types.Operator):
             # Guarded: a failing poll would raise out of the modal.
             if bpy.ops.retop.clear_preview.poll():
                 bpy.ops.retop.clear_preview()
+            # With an empty preview, clear_preview did not run.
+            restore_reedit_removal(context)
             state.session_phase = 'PATCH'
             state.active_face_id = -1
             return {'FINISHED'}
 
         if state.session_phase == 'PATCH':
-            # A surface pick is a step in: Esc drops it first.
-            if surface_selection(state):
-                discard_pending_composite(context)
-                # Guarded: the preview may already be empty.
-                if bpy.ops.retop.clear_preview.poll():
-                    bpy.ops.retop.clear_preview()
-                return {'FINISHED'}
             exit_session_object(context)
             return {'FINISHED'}
 
@@ -3623,8 +3899,9 @@ def _on_undo_redo(
     _undo_needs_reconcile = True
 
     # The undo already restored the mesh: only drop the pick's record.
-    state.pending_composite_id = -1
-    state.surface_selection = ""
+    # The undo already restored the composites: only drop the record.
+    state.surface_edit_origin = ""
+    clear_surface_hover(state)
     state.active_face_id = -1
     state.generator_name = ""
     state.num_sides = 0
@@ -3682,6 +3959,7 @@ CLASSES = (
     RETOP_OT_session,
     RETOP_OT_end_session,
     RETOP_OT_commit_patch,
+    RETOP_OT_quick_commit,
     RETOP_OT_clear_preview,
     RETOP_OT_delete_patch,
     RETOP_OT_pin_side,
@@ -3691,6 +3969,7 @@ CLASSES = (
     RETOP_OT_corners_cancel,
     RETOP_OT_copy_patch_spans,
     RETOP_OT_toggle_surface,
+    RETOP_OT_toggle_detail_mode,
     RETOP_OT_split_patch,
     RETOP_OT_tweak_mesh,
     RETOP_OT_end_tweak,

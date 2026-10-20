@@ -19,6 +19,8 @@ opens the page — or find them under
 | Click a matched side | Turn that match off |
 | <kbd>Ctrl</kbd> + click a done patch | Copy its density (same generator only) |
 | <kbd>Ctrl</kbd> + click it again | Take it with U and V exchanged |
+| <kbd>Shift</kbd> + click | Add a surface to the patch, or drop one of its own |
+| <kbd>D</kbd> | Flatten Details: <kbd>Shift</kbd> + click adds details the patch passes over |
 | <kbd>X</kbd> | Delete the patch (re-edit only) |
 | Right click / <kbd>Enter</kbd> / click on no side | Commit |
 | <kbd>Esc</kbd> | Clear typing, then discard |
@@ -28,11 +30,9 @@ opens the page — or find them under
 | Key | Action |
 |---|---|
 | Click | Pick a surface — again on a done one to re-edit it |
-| <kbd>Shift</kbd> + click | Add a surface to the next patch, or take it back out |
-| Click a picked surface | Open all the picked surfaces as one patch |
+| Right click | Commit the hovered patch as previewed |
 | <kbd>Tab</kbd> | Hand-edit the mesh |
-| Click on empty space | Drop the picked surfaces |
-| <kbd>Esc</kbd> | Drop the picked surfaces, then leave the object |
+| <kbd>Esc</kbd> | Leave the object |
 
 ## Any phase
 

@@ -35,7 +35,7 @@ Neighbours = list[int | None]
 # vertex index -> position in the mesh's local space
 Positions = dict[int, "mathutils.Vector"]
 # What `mesh_fingerprint` returns -- compared, never inspected.
-Fingerprint = tuple[int, int, int, int, int, int, int]
+Fingerprint = tuple[int, int, int, int, int, int, int, int]
 
 
 @dataclass
@@ -97,6 +97,11 @@ COMPOSITE_PROP = "retop_composites"
 # renames them.
 # Kept apart from COMPOSITE_PROP, which `mesh_fingerprint` reads.
 COMPOSITE_ANCHORS_PROP = "retop_composite_anchors"
+# The surfaces of a composite whose shape is ignored, as JSON:
+# {"-1000": [13, 14]}. A subset of that composite's surfaces.
+# The patch covers them but reprojects onto a cap across their rim.
+# See "A detail surface is covered, not followed" in CLAUDE.md.
+COMPOSITE_DETAILS_PROP = "retop_composite_details"
 
 
 def read_composites(mesh: "bpy.types.Mesh") -> dict[int, list[int]]:
@@ -121,19 +126,64 @@ def read_composites(mesh: "bpy.types.Mesh") -> dict[int, list[int]]:
 
 
 def write_composites(
-    mesh: "bpy.types.Mesh", composites: dict[int, list[int]]
+    mesh: "bpy.types.Mesh",
+    composites: dict[int, list[int]],
+    details: "dict[int, Sequence[int]] | None" = None,
 ) -> None:
     """Store `composites` on `mesh`, or drop the property when there are none.
 
     `mesh_fingerprint` reads this property, so the cache invalidates itself.
-    Also writes the anchors.
+    Also writes the anchors, and the detail surfaces: `details` replaces them,
+    None keeps the stored ones. Either way they are pruned to `composites`.
     """
+    if details is None:
+        details = read_composite_details(mesh)
     if composites:
         mesh[COMPOSITE_PROP] = json.dumps(
             {str(key): list(surfaces) for key, surfaces in sorted(composites.items())})
     elif mesh.get(COMPOSITE_PROP) is not None:
         del mesh[COMPOSITE_PROP]
     _write_composite_anchors(mesh, composites)
+    _write_composite_details(mesh, composites, details)
+
+
+def read_composite_details(mesh: "bpy.types.Mesh") -> dict[int, list[int]]:
+    """The stored detail surfaces: {composite id: [surface face ids]}."""
+    raw = mesh.get(COMPOSITE_DETAILS_PROP)
+    if not raw:
+        return {}
+    try:
+        stored = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    details: dict[int, list[int]] = {}
+    for key, surfaces in (stored or {}).items():
+        try:
+            details[int(key)] = [int(surface) for surface in surfaces]
+        except (TypeError, ValueError):
+            continue
+    return details
+
+
+def _write_composite_details(
+    mesh: "bpy.types.Mesh",
+    composites: dict[int, list[int]],
+    details: "dict[int, Sequence[int]]",
+) -> None:
+    """Store `details`, keeping only surfaces their composite still names."""
+    kept: dict[int, list[int]] = {}
+    for composite_id, surfaces in details.items():
+        own = composites.get(composite_id)
+        if not own:
+            continue
+        chosen = [s for s in dict.fromkeys(int(s) for s in surfaces) if s in own]
+        if chosen:
+            kept[composite_id] = chosen
+    if kept:
+        mesh[COMPOSITE_DETAILS_PROP] = json.dumps(
+            {str(key): surfaces for key, surfaces in sorted(kept.items())})
+    elif mesh.get(COMPOSITE_DETAILS_PROP) is not None:
+        del mesh[COMPOSITE_DETAILS_PROP]
 
 
 def read_composite_anchors(
@@ -811,6 +861,8 @@ class MeshPatches:
     composites: dict[int, list[int]] = field(default_factory=dict)
     # Composites that could not be applied. Reported by the panel.
     dropped_composites: list[int] = field(default_factory=list)
+    # composite patch id -> its detail surfaces (COMPOSITE_DETAILS_PROP).
+    composite_details: dict[int, set[int]] = field(default_factory=dict)
 
 
 def mesh_fingerprint(mesh: "bpy.types.Mesh") -> Fingerprint:
@@ -821,7 +873,9 @@ def mesh_fingerprint(mesh: "bpy.types.Mesh") -> Fingerprint:
     """
     # Composites are included: writing one moves no vertex.
     composites = str(mesh.get(COMPOSITE_PROP) or "")
-    return geometry_fingerprint(mesh) + (zlib.crc32(composites.encode("utf-8")),)
+    details = str(mesh.get(COMPOSITE_DETAILS_PROP) or "")
+    return geometry_fingerprint(mesh) + (zlib.crc32(composites.encode("utf-8")),
+                                         zlib.crc32(details.encode("utf-8")))
 
 
 def geometry_fingerprint(mesh: "bpy.types.Mesh") -> "tuple[int, int, int, int, int, int]":
@@ -876,6 +930,10 @@ def analyse(mesh: "bpy.types.Mesh", weld_epsilon: float = 1e-5) -> MeshPatches:
     composites, dropped_composites = applicable_composites(
         mesh, mesh.get("face_ids") or ())
     analysis = _parse(mesh, weld_epsilon, composites, dropped_composites)
+    analysis.composite_details = {
+        composite_id: set(surfaces).intersection(composites[composite_id])
+        for composite_id, surfaces in read_composite_details(mesh).items()
+        if composite_id in composites}
 
     if len(_cache) >= _CACHE_LIMIT:
         _cache.pop(next(iter(_cache)))

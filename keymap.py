@@ -56,12 +56,18 @@ ACTIONS: tuple[tuple[str, str, str, str, dict[str, object], list[dict[str, objec
     # plain click.
     ("copy_spans", "Copy patch density", SESSION, "retop.copy_patch_spans", {},
      [_b('LEFTMOUSE', ctrl=True)]),
-    # Shift+click gathers several surfaces into one patch.
-    ("add_surface", "Add surface to patch", SESSION, "retop.toggle_surface", {},
+    # Shift+click adds a surface to the open patch, or drops one.
+    ("add_surface", "Add / drop surface", SESSION, "retop.toggle_surface", {},
      [_b('LEFTMOUSE', shift=True)]),
+    # What that click gathers: followed surfaces, or details passed over.
+    ("detail_mode", "Flatten details", SESSION, "retop.toggle_detail_mode", {},
+     [_b('D')]),
     ("delete_patch", "Delete patch", SESSION, "retop.delete_patch", {}, [_b('X')]),
     ("commit", "Commit patch", SESSION, "retop.commit_patch", {},
      [_b('RET'), _b('NUMPAD_ENTER'), _b('RIGHTMOUSE')]),
+    # The same click while picking: commits the hovered patch as previewed.
+    ("quick_commit", "Commit hovered patch", SESSION, "retop.quick_commit", {},
+     [_b('RIGHTMOUSE')]),
     ("back", "Discard / back out", SESSION, "retop.back", {}, [_b('ESC')]),
     ("hand_edit", "Hand-edit mesh", SESSION, "retop.tweak_mesh", {}, [_b('TAB')]),
     ("end_tweak", "Back from hand-edit", SESSION, "retop.end_tweak", {}, [_b('TAB')]),
@@ -123,6 +129,15 @@ def default_bindings(action_id: str) -> list[dict[str, object]]:
     return [dict(binding) for binding in entry[5]] if entry else []
 
 
+def is_press(event: object) -> bool:
+    """Whether `event` is a key or button going down.
+
+    A second press in quick succession arrives as DOUBLE_CLICK: it is a press
+    all the same.
+    """
+    return getattr(event, "value", None) in {'PRESS', 'DOUBLE_CLICK'}
+
+
 def _matches(kmi: bpy.types.KeyMapItem, event: object) -> bool:
     """Whether `event` is this item being pressed.
 
@@ -131,7 +146,7 @@ def _matches(kmi: bpy.types.KeyMapItem, event: object) -> bool:
     """
     if kmi.type != getattr(event, "type", None):
         return False
-    if getattr(event, "value", None) != 'PRESS':
+    if not is_press(event):
         return False
     if kmi.any:
         return True
@@ -164,7 +179,7 @@ def session_actions_for(event: object) -> list[str]:
             continue
         for binding in default_bindings(action_id):
             if (binding["type"] == getattr(event, "type", None)
-                    and getattr(event, "value", None) == 'PRESS'
+                    and is_press(event)
                     and all(bool(binding.get(m)) == bool(getattr(event, m, False))
                             for m in ("ctrl", "shift", "alt"))):
                 matched.append(action_id)

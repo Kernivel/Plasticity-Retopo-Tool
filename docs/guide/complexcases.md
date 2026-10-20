@@ -22,7 +22,7 @@ In some case the Isoparam cuts (<kbd>Ctrl+R</kbd> by default) can work just like
 
 Save your changes in the Plasticity file then in Blender use the Refresh button from the Plasticity Bridge addon to refresh the mesh.
 
-A Refresh can give the part's faces new ids, even when you changed nothing. The addon checks its committed patches against the surface they sit on whenever you start a session on the object, so they are still recognised and re-editing replaces them instead of stacking a new grid on top.
+A Refresh can give the part's faces new ids, even when you changed nothing. The addon checks its committed patches against the surface they sit on, so they are still recognised and re-editing replaces them instead of stacking a new grid on top. This also works mid-session: no need to restart it. A patch you had open at that moment is discarded, so commit it before you refresh.
 
 A patch built from several surfaces is found again the same way. If the surfaces under it were really split or merged, the panel says so and you pick them again. Mirroring might also need to be set up again.
 

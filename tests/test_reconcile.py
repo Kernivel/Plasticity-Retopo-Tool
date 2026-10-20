@@ -258,10 +258,12 @@ bpy.context.view_layer.objects.active = comp_obj
 operators.enter_session_object(bpy.context, comp_obj)
 state.ngon_mode = False
 
-composite_id, _message = operators.build_composite(bpy.context, comp_obj, [301, 302])
+operators.set_active_patch(bpy.context, comp_obj, 301)
+state.session_phase = 'ADJUST'
+operators.edit_patch_surface(bpy.context, comp_obj, 302)
+composite_id = state.active_face_id
 check("the composite is anchored as it is built",
       len(patch_data.read_composite_anchors(comp_mesh).get(composite_id, [])) == 2)
-operators.set_active_patch(bpy.context, comp_obj, composite_id)
 state.span_u, state.span_v = 4, 2
 bpy.ops.retop.commit_patch()
 check("and committed", mesh_build.is_patch_committed(comp_obj, composite_id))

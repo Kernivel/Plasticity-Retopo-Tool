@@ -169,67 +169,90 @@ check("the property is gone rather than left empty",
 
 
 # ---------------------------------------------------------------------------
-# 5. Picking surfaces: contiguity, and the patch that grows as you pick
+# 5. Surfaces are added to the open patch
 #
-# A patch whose surfaces only meet at a point has a pinched boundary; one whose
-# surfaces do not meet at all comes back with two outer loops, which the loop
-# count reads as a band and the Ring generator then stretches across the gap.
+# A surface is opened first, and Shift+click then grows it: the first surface
+# is the reference the others are added to. A surface that does not touch the
+# patch pulls in the few between them; one that no short chain reaches is
+# refused, as is dropping a surface that holds the patch together.
 #
-# From the second pick on the composite is **live on the mesh**, which is what
-# lets the preview show the patch rather than one of its surfaces. That is also
-# what makes the two halves below worth asserting together: the selection stays
-# in the mesh's own surface ids while `analyse` no longer has them, so anything
-# reading the merged analysis to answer a question about the *selection* is
-# asking the wrong table.
-#
-# There is no ceiling on how many: the check below takes all three of the
-# strip, which is every surface it has.
+# Every edit is live on the mesh -- `analyse` reads the mesh and nothing else,
+# so there is no ad-hoc composite -- which is what makes the two tables below
+# worth asserting together: the surfaces stay in the mesh's own ids while
+# `analyse` no longer has them.
 # ---------------------------------------------------------------------------
 operators = pr.operators
 state = bpy.context.scene.plasticity_retop
-state.session_object_name = obj.name
-operators.discard_pending_composite(bpy.context)
+bpy.context.view_layer.objects.active = obj
+operators.enter_session_object(bpy.context, obj)
+state.ngon_mode = False
+state.surface_detail_mode = False
 
-ok, message = operators.toggle_patch_surface(bpy.context, obj, 10)
-check("the first surface is always takeable", ok, message)
-check("and it is in the selection", operators.surface_selection(state) == [10])
-check("one surface builds nothing -- it is already a patch",
-      state.pending_composite_id == -1)
 
-ok, message = operators.toggle_patch_surface(bpy.context, obj, 20)
+def open_patch(face_id):
+    generator, _sides, _propagated = operators.set_active_patch(bpy.context, obj, face_id)
+    state.session_phase = 'ADJUST'
+    return generator
+
+
+def discard():
+    if bpy.ops.retop.clear_preview.poll():
+        bpy.ops.retop.clear_preview()
+    state.session_phase = 'PATCH'
+
+
+check("the reference surface opens on its own", open_patch(10) is not None)
+check("nothing is written for it", patch_data.read_composites(mesh) == {})
+
+ok, message = operators.edit_patch_surface(bpy.context, obj, 20)
 check("a detached surface is refused", not ok, message)
-ok, message = operators.toggle_patch_surface(bpy.context, obj, 12)
-check("so is one that only touches through a surface not picked", not ok, message)
+check("and the patch is untouched", state.active_face_id == 10
+      and patch_data.read_composites(mesh) == {})
 
-ok, _message = operators.toggle_patch_surface(bpy.context, obj, 11)
-check("a neighbour is taken", ok)
-pending = state.pending_composite_id
-check("and the two of them are a patch on the mesh already", pending != -1, pending)
-check("which is what the preview can be built from",
-      pending in patch_data.analyse(mesh).patches)
+ok, _message = operators.edit_patch_surface(bpy.context, obj, 11)
+first_id = state.active_face_id
+check("a neighbour is added", ok and first_id <= patch_data.COMPOSITE_ID_BASE, first_id)
+check("the open patch is the two of them, on the mesh already",
+      patch_data.read_composites(mesh) == {first_id: [10, 11]},
+      patch_data.read_composites(mesh))
+check("it has both surfaces' polygons",
+      len(patch_data.analyse(mesh).patches[first_id].poly_indices) == 4)
 check("the surfaces themselves are gone from that analysis",
       10 not in patch_data.analyse(mesh).patches)
 check("but not from the one describing the model",
       10 in patch_data.analyse_surfaces(mesh).patches)
+check("the preview follows", pr.mesh_build.has_preview() and state.num_sides == 4,
+      state.num_sides)
 
-ok, _message = operators.toggle_patch_surface(bpy.context, obj, 12)
-check("and now the third one is contiguous too -- three is not a special case", ok)
-check("all three picked", operators.surface_selection(state) == [10, 11, 12])
-check("the patch was rebuilt over all three",
-      len(patch_data.analyse(mesh).patches[state.pending_composite_id].poly_indices) == 6,
+ok, _message = operators.edit_patch_surface(bpy.context, obj, 11)
+check("Shift+click on one of its surfaces drops it",
+      ok and state.active_face_id == 10 and patch_data.read_composites(mesh) == {},
+      (state.active_face_id, patch_data.read_composites(mesh)))
+
+plan = operators.plan_surface_edit(state, obj, 12)
+check("a surface one step away brings the one between with it",
+      plan.kind == 'ADD' and plan.touched == [11, 12], (plan.kind, plan.touched))
+ok, _message = operators.edit_patch_surface(bpy.context, obj, 12)
+third_id = state.active_face_id
+check("so the whole strip is one patch",
+      ok and patch_data.read_composites(mesh).get(third_id) == [10, 11, 12],
       patch_data.read_composites(mesh))
+check("under a composite id of its own", third_id <= patch_data.COMPOSITE_ID_BASE, third_id)
+check("and after the click the tint says what the next one would do",
+      state.surface_hover_face_id == 12 and state.surface_hover_kind == 'DROP',
+      (state.surface_hover_face_id, state.surface_hover_kind))
 
-ok, _message = operators.toggle_patch_surface(bpy.context, obj, 12)
-check("clicking a picked surface drops it again",
-      ok and operators.surface_selection(state) == [10, 11])
-check("and the patch shrinks back with it",
-      len(patch_data.analyse(mesh).patches[state.pending_composite_id].poly_indices) == 4)
+ok, message = operators.edit_patch_surface(bpy.context, obj, 11)
+check("the middle one cannot go: it holds the patch together", not ok, message)
+ok, _message = operators.edit_patch_surface(bpy.context, obj, 12)
+check("the end one can", ok and patch_data.read_composites(mesh).get(
+    state.active_face_id) == [10, 11])
 
-# Every way out that is not "open it" has to put the mesh back: a composite
-# left behind comes back as a patch nobody built.
-operators.discard_pending_composite(bpy.context)
-check("abandoning the pick leaves nothing on the mesh",
-      patch_data.read_composites(mesh) == {} and state.pending_composite_id == -1,
+# Every way out but a commit puts the mesh back: a composite left behind comes
+# back as a patch nobody built.
+discard()
+check("discarding the patch takes its surfaces back off the mesh",
+      patch_data.read_composites(mesh) == {} and not state.surface_edit_origin,
       patch_data.read_composites(mesh))
 check("and the surfaces are patches again",
       sorted(patch_data.analyse(mesh).patches) == [10, 11, 12, 20])
@@ -238,195 +261,188 @@ check("and the surfaces are patches again",
 # ---------------------------------------------------------------------------
 # 5b. The CAD structure still describes the model
 #
-# The B-rep edges between the picked surfaces do not stop existing because a
-# patch was laid across them -- and an overlay that says they did is reporting
-# the addon's decision as if it were the model's. This is the half that reads
-# `analyse_surfaces`.
+# The B-rep edges between the surfaces do not stop existing because a patch
+# was laid across them.
 # ---------------------------------------------------------------------------
 edges_before = len(pr.cad_display.edge_segments(mesh))
 verts_before = len(pr.cad_display.brep_vertices(mesh))
 check("the model has edges to draw", edges_before > 0, edges_before)
 
-operators.toggle_patch_surface(bpy.context, obj, 10)
-operators.toggle_patch_surface(bpy.context, obj, 11)
+open_patch(10)
+operators.edit_patch_surface(bpy.context, obj, 11)
 check("a patch over two surfaces keeps every CAD edge",
       len(pr.cad_display.edge_segments(mesh)) == edges_before,
       f"{len(pr.cad_display.edge_segments(mesh))} vs {edges_before}")
 check("and every B-rep vertex",
       len(pr.cad_display.brep_vertices(mesh)) == verts_before,
       f"{len(pr.cad_display.brep_vertices(mesh))} vs {verts_before}")
-# Asked about one patch it describes that patch, which is the opposite answer
-# and the right one: the border between the two surfaces is not its boundary.
 check("while the patch's own outline is the outline of the pair",
-      len(pr.cad_display.edge_segments(mesh, state.pending_composite_id))
-      < edges_before)
+      len(pr.cad_display.edge_segments(mesh, state.active_face_id)) < edges_before)
 
 
 # ---------------------------------------------------------------------------
-# 5c. The overlay draws the patch being picked
+# 5c. The overlay draws the open patch and the surface under Shift
 #
-# The draw handlers are the one code Blender alone invokes, so nothing else
-# notices when they break -- and a highlight is only ever seen by running it.
-# The assertion is that the callback gets all the way down to the GPU call,
-# which headless Blender has none of: a name that is not there raises long
-# before that.
+# The draw handlers are the one code Blender alone invokes. The assertion is
+# that the callback gets all the way down to the GPU call, which headless
+# Blender has none of.
 # ---------------------------------------------------------------------------
 overlay = pr.overlay
-triangles = pr.cad_display.patch_triangles(mesh, state.pending_composite_id)
+triangles = pr.cad_display.patch_triangles(mesh, state.active_face_id)
 check("the fill is every polygon of the patch, fanned", len(triangles) == 12,
       f"got {len(triangles)}")
 check("and it is cached on the mesh like everything a draw handler reads",
-      pr.cad_display.patch_triangles(mesh, state.pending_composite_id) is triangles)
+      pr.cad_display.patch_triangles(mesh, state.active_face_id) is triangles)
 
-state.session_active = True
-state.session_phase = 'PATCH'
-
-overlay.enable()
-try:
-    overlay._draw_lines()
-    reached = "no error"
-except SystemError as exc:
-    reached = "gpu" if "background mode" in str(exc) else repr(exc)
-except Exception as exc:  # noqa: BLE001
-    reached = repr(exc)
-check("the highlight draws down to the GPU call and no further",
-      reached in ("gpu", "no error"), reached)
-overlay.disable()
-
-# The surface Shift is hovering is tinted more faintly than the picked ones,
-# and it is looked up among the mesh's **own** surfaces -- a composite has
-# swallowed the picked ones, so reading the patches would stop lighting
-# anything up the moment the gesture was in use, which is the moment it matters.
-state.surface_hover_face_id = 10
-candidate = pr.cad_display.patch_triangles(mesh, 10, surfaces=True)
-check("the hovered surface still has a fill of its own while it is inside a patch",
-      len(candidate) == 6, f"got {len(candidate)}")
+# The surface under the cursor is looked up among the mesh's **own** surfaces:
+# a composite has swallowed the patch's, so reading the patches would stop
+# lighting them up at the moment the gesture is in use.
+check("a surface inside the patch still has a fill of its own",
+      len(pr.cad_display.patch_triangles(mesh, 10, surfaces=True)) == 6)
 check("which reading the patches would not have found",
       pr.cad_display.patch_triangles(mesh, 10) == [])
-check("and it is fainter than a picked one",
-      overlay.SURFACE_CANDIDATE_COLOR[3] < overlay.SURFACE_FILL_COLOR[3],
-      f"{overlay.SURFACE_CANDIDATE_COLOR[3]} vs {overlay.SURFACE_FILL_COLOR[3]}")
-check("the same blue, not a second colour",
-      overlay.SURFACE_CANDIDATE_COLOR[:3] == overlay.SURFACE_FILL_COLOR[:3])
 
-try:
-    overlay._draw_lines()
-    reached = "no error"
-except SystemError as exc:
-    reached = "gpu" if "background mode" in str(exc) else repr(exc)
-except Exception as exc:  # noqa: BLE001
-    reached = repr(exc)
-check("and it draws down to the GPU call with a candidate on screen",
-      reached in ("gpu", "no error"), reached)
+overlay.enable()
+for kind, take in (('ADD', [12]), ('DROP', [11]), ('REFUSED', [20])):
+    state.surface_hover_face_id = take[0]
+    state.surface_hover_take = patch_data.format_surface_selection(take)
+    state.surface_hover_kind = kind
+    state.surface_hover_note = "note"
+    for draw in (overlay._draw_lines, overlay._draw):
+        try:
+            draw()
+            reached = "no error"
+        except SystemError as exc:
+            reached = "gpu" if "background mode" in str(exc) else repr(exc)
+        except Exception as exc:  # noqa: BLE001
+            reached = repr(exc)
+        check(f"{kind}: {draw.__name__} reaches the GPU call and no further",
+              reached in ("gpu", "no error"), reached)
+overlay.disable()
+check("a surface to add is the patch's blue, lighter",
+      overlay.SURFACE_CANDIDATE_COLOR[:3] == overlay.SURFACE_FILL_COLOR[:3]
+      and overlay.SURFACE_CANDIDATE_COLOR[3] < overlay.SURFACE_FILL_COLOR[3])
 
-# It is drawn with nothing picked at all, which is the state the gesture has to
-# advertise itself in: a tint that only appears once you are already using the
-# feature explains it to nobody.
-operators.discard_pending_composite(bpy.context)
+# Holding Shift over a surface draws the preview as wire, so the tint shows.
+preview = lambda: bpy.data.objects.get(pr.mesh_build.PREVIEW_OBJ_NAME)
+pr.mesh_build.refresh_preview_appearance(bpy.context)
+check("Shift over a surface: the preview is wire",
+      preview().display_type == 'WIRE' and not preview().show_in_front,
+      (preview().display_type, preview().show_in_front))
+operators.clear_surface_hover(state)
+pr.mesh_build.refresh_preview_appearance(bpy.context)
+check("released: solid again", preview().display_type == 'TEXTURED')
 state.surface_hover_face_id = 12
-try:
-    overlay._draw_lines()
-    reached = "no error"
-except SystemError as exc:
-    reached = "gpu" if "background mode" in str(exc) else repr(exc)
-except Exception as exc:  # noqa: BLE001
-    reached = repr(exc)
-check("a candidate draws with nothing picked yet", reached in ("gpu", "no error"),
-      reached)
-state.surface_hover_face_id = -1
-operators.toggle_patch_surface(bpy.context, obj, 10)
-operators.toggle_patch_surface(bpy.context, obj, 11)
+state.session_phase = 'PATCH'
+check("and nothing outside ADJUST counts as picking",
+      not pr.mesh_build.surface_pick_open(state))
+state.session_phase = 'ADJUST'
+operators.clear_surface_hover(state)
 
 hints = dict(overlay.keybinds_for(state))
-check("the viewport says how many are picked",
-      any("2 surfaces" in action for action in hints.values()), hints)
-operators.discard_pending_composite(bpy.context)
+check("the adjust hints name the gesture -- it is behind a modifier",
+      "Add / drop surface" in hints.values(), hints)
+state.session_phase = 'PATCH'
 hints = dict(overlay.keybinds_for(state))
-check("and names the gesture before anything is picked -- it is behind a "
-      "modifier, which nobody finds on their own",
-      any(action == "Add surface to patch" for action in hints.values()), hints)
-state.session_active = False
-state.session_object_name = ""
+check("picking a surface no longer offers it",
+      "Add / drop surface" not in hints.values(), hints)
+state.session_phase = 'ADJUST'
 
 
 # ---------------------------------------------------------------------------
-# 6. Writing it, and flattening
+# 5d. The click takes what the tint showed, and a quick one still counts
 #
-# Adding a surface to a patch that already covers several rebuilds it flat
-# rather than nesting, so a surface list is always raw Plasticity face ids.
+# The click used to raycast again, and a second click in quick succession
+# arrives as DOUBLE_CLICK, which nothing here answered.
 # ---------------------------------------------------------------------------
-new_id, message = operators.build_composite(bpy.context, obj, [10, 11])
-check("it is written", new_id is not None and new_id <= patch_data.COMPOSITE_ID_BASE,
-      f"got {new_id}")
-check("with both surfaces", patch_data.read_composites(mesh)[new_id] == [10, 11])
+state.surface_hover_face_id = 12
+overlay.cursor_window = None  # no raycast possible: the recorded surface decides
+check("the click adds the surface the hover recorded",
+      bpy.ops.retop.toggle_surface() == {'FINISHED'}
+      and patch_data.read_composites(mesh).get(state.active_face_id) == [10, 11, 12],
+      patch_data.read_composites(mesh))
 
-second_id, _message = operators.build_composite(bpy.context, obj, [new_id, 12])
-composites = patch_data.read_composites(mesh)
-check("adding a third surface flattens rather than nesting",
-      composites.get(second_id) == [10, 11, 12], f"got {composites}")
-check("and the one it stood on is gone", new_id not in composites)
-check("the new id is not one that was just freed", second_id != new_id)
 
-done, message = operators.split_composite(bpy.context, obj, second_id)
-check("and it splits back", done and patch_data.read_composites(mesh) == {}, message)
+class _Event:
+    type = 'LEFTMOUSE'
+    value = 'DOUBLE_CLICK'
+    shift = True
+    ctrl = alt = oskey = False
 
-operators.discard_pending_composite(bpy.context)
+
+check("a double click is a press", pr.keymap.is_press(_Event()))
+check("and reaches the Shift+click binding",
+      "add_surface" in pr.keymap.session_actions_for(_Event()),
+      pr.keymap.session_actions_for(_Event()))
+discard()
 
 
 # ---------------------------------------------------------------------------
-# 7. A multi-surface patch commits, and reopens as the same patch
+# 6. A multi-surface patch commits, reopens, grows, and discards back
 #
-# The riskiest part of assembling at the parse: everything downstream keeps
-# treating an id as an id, and this one is *negative*. It lands in
-# `PATCH_ID_ATTR` on every committed face, which is the int layer re-editing
-# and adoption read back -- so what this checks is that a synthetic id survives
-# that round trip like a Plasticity one does.
+# The riskiest part of assembling at the parse: the id is *negative*, and it
+# lands in `PATCH_ID_ATTR` on every committed face.
 # ---------------------------------------------------------------------------
-bpy.context.view_layer.objects.active = obj
-pr.operators.enter_session_object(bpy.context, obj)
-state.ngon_mode = False
-
-composite_id, _message = operators.build_composite(bpy.context, obj, [10, 11])
-generator, num_sides, _propagated = operators.set_active_patch(
-    bpy.context, obj, composite_id)
-check("it generates", generator is not None, f"got {generator}")
-check("as a quad", num_sides == 4, f"got {num_sides}")
+open_patch(10)
+operators.edit_patch_surface(bpy.context, obj, 11)
+composite_id = state.active_face_id
+check("it generates as a quad", state.num_sides == 4, state.num_sides)
 check("and it is not a re-edit -- nothing was ever committed here",
       not state.editing_committed)
 
 state.span_u = 2
 state.span_v = 2
 bpy.ops.retop.commit_patch()
+check("committing keeps it on the mesh",
+      patch_data.read_composites(mesh) == {composite_id: [10, 11]}
+      and not state.surface_edit_origin)
 
 result = bpy.data.objects.get(pr.mesh_build.result_object_name_for(obj))
-stamped = {poly_id for poly_id in
-           (result.data.attributes[pr.mesh_build.PATCH_ID_ATTR].data[i].value
-            for i in range(len(result.data.polygons)))}
-check("every committed face names the one patch", stamped == {composite_id},
-      f"got {stamped}")
-check("which the result mesh agrees is committed",
-      pr.mesh_build.is_patch_committed(obj, composite_id))
 
-operators.set_active_patch(bpy.context, obj, composite_id)
+
+def stamped():
+    layer = result.data.attributes[pr.mesh_build.PATCH_ID_ATTR].data
+    return {layer[i].value for i in range(len(result.data.polygons))}
+
+
+check("every committed face names the one patch", stamped() == {composite_id}, stamped())
+
+open_patch(composite_id)
 check("re-picking it reopens the same patch", state.editing_committed)
-check("and takes its faces back out", state.reedit_removed_faces > 0,
-      state.reedit_removed_faces)
+check("and takes its faces back out", state.reedit_removed_faces > 0)
 
-# Splitting is refused while it is committed: the faces carry an id that would
-# name a patch nothing could reach, so nothing would ever delete them again.
-done, message = operators.split_composite(bpy.context, obj, composite_id)
+ok, _message = operators.edit_patch_surface(bpy.context, obj, 12)
+grown_id = state.active_face_id
+check("a re-edit can grow", ok and grown_id != composite_id, grown_id)
+check("and stays a re-edit", state.editing_committed)
+discard()
+check("discarding it puts the patch back as it was committed",
+      patch_data.read_composites(mesh) == {composite_id: [10, 11]}
+      and stamped() == {composite_id},
+      (patch_data.read_composites(mesh), stamped()))
+
+open_patch(composite_id)
+operators.edit_patch_surface(bpy.context, obj, 12)
+grown_id = state.active_face_id
+bpy.ops.retop.commit_patch()
+check("committing the grown one replaces it",
+      patch_data.read_composites(mesh) == {grown_id: [10, 11, 12]}
+      and stamped() == {grown_id},
+      (patch_data.read_composites(mesh), stamped()))
+check("and the patch it replaced forgets its settings",
+      pr.mesh_build.lookup_patch_settings(obj, composite_id) is None)
+
+done, message = operators.split_composite(bpy.context, obj, grown_id)
 check("a committed patch refuses to split", not done, message)
 
 
 # ---------------------------------------------------------------------------
-# 8. Deleting it takes the patch apart as well as emptying it
+# 7. Deleting it takes the patch apart as well as emptying it
 #
-# Nothing carries the id after the faces go, and leaving the composite behind
-# leaves an area that is still one patch with nothing in it -- which cannot be
-# taken apart either, since Split Into Surfaces polls on that patch being
-# *open* and deleting it is what closed it. That is a patch you can neither
-# rebuild as its surfaces nor get rid of.
+# Nothing carries the id after the faces go; a composite left behind is an
+# area that is still one patch with nothing in it.
 # ---------------------------------------------------------------------------
+open_patch(grown_id)
 bpy.ops.retop.delete_patch()
 check("the patch's faces are gone",
       len(result.data.polygons) == 0, len(result.data.polygons))
@@ -435,103 +451,30 @@ check("and so is the patch itself", patch_data.read_composites(mesh) == {},
 check("its surfaces are patches of their own again",
       sorted(patch_data.analyse(mesh).patches) == [10, 11, 12, 20],
       sorted(patch_data.analyse(mesh).patches))
-check("which is what makes them selectable one by one",
-      operators.set_active_patch(bpy.context, obj, 10)[0] is not None)
-bpy.ops.retop.clear_preview()
-state.active_face_id = -1
 
 
 # ---------------------------------------------------------------------------
-# 9. Esc during a pick backs out of it without taking the session with it
+# 8. Esc backs out of a grown patch without taking the session with it
 #
-# `retop.back` used to clear the preview unguarded, and an operator whose poll
-# fails *raises* -- out of the modal, which stops the session on the one key
-# that exists to back out of things. The preview is empty in exactly the cases
-# a pick leaves it empty: one surface picked, or a set nothing can be built
-# over.
+# `retop.back` clears the preview only when its poll passes -- an operator whose
+# poll fails *raises*, out of the modal -- and restores the surfaces either way.
 # ---------------------------------------------------------------------------
-state.session_phase = 'PATCH'
 state.session_active = True
-operators.toggle_patch_surface(bpy.context, obj, 10)
-check("a pick with one surface leaves no preview",
-      not pr.mesh_build.has_preview())
-check("and Esc still backs out of it", bpy.ops.retop.back() == {'FINISHED'})
-check("with the pick dropped", operators.surface_selection(state) == [])
-
-operators.toggle_patch_surface(bpy.context, obj, 10)
-operators.toggle_patch_surface(bpy.context, obj, 11)
-check("two surfaces do build a preview", pr.mesh_build.has_preview())
-check("and Esc backs out of that too", bpy.ops.retop.back() == {'FINISHED'})
+open_patch(10)
+operators.edit_patch_surface(bpy.context, obj, 11)
+pr.mesh_build.clear_preview_object()
+check("with the preview gone, Esc still backs out", bpy.ops.retop.back() == {'FINISHED'})
 check("taking the patch off the mesh with it",
-      patch_data.read_composites(mesh) == {}
-      and state.pending_composite_id == -1)
+      patch_data.read_composites(mesh) == {} and state.session_phase == 'PATCH',
+      patch_data.read_composites(mesh))
 check("and leaving the session running", state.session_active)
 
-
-# ---------------------------------------------------------------------------
-# 10. The preview does not cover the pick
-#
-# The tint on the picked surfaces is depth-tested, and a solid preview lifted
-# over them hid it -- and with one surface picked, the hover kept laying a grid
-# over whichever surface the cursor crossed. While a pick is open the preview is
-# drawn as wire, and the hover leaves it alone.
-# ---------------------------------------------------------------------------
-_session_cls = pr.operators.RETOP_OT_session
-
-
-class _HoverSelf:
-    _set_hover = _session_cls._set_hover
-    _clear_hover = _session_cls._clear_hover
-    _hover_obj = None
-    _hover_face_id = None
-    _hover_committed = False
-    _hover_ngon = False
-
-
-preview = lambda: bpy.data.objects.get(pr.mesh_build.PREVIEW_OBJ_NAME)
-hover = _HoverSelf()
-state.session_phase = 'PATCH'
-check("no pick: the hover builds a preview",
-      hover._set_hover(bpy.context, obj, 10) and pr.mesh_build.has_preview())
-check("drawn solid", preview().display_type == 'TEXTURED', preview().display_type)
-
-operators.toggle_patch_surface(bpy.context, obj, 10)
-check("one surface picked: the preview is cleared", not pr.mesh_build.has_preview())
-hover._set_hover(bpy.context, obj, 11)
-check("and the hover does not lay a grid over the next surface",
-      not pr.mesh_build.has_preview())
-check("while still recording what is under the cursor", hover._hover_face_id == 11)
-
-operators.toggle_patch_surface(bpy.context, obj, 11)
-check("two picked: the preview is the patch they make", pr.mesh_build.has_preview())
-check("drawn as wire so the tint shows through",
-      preview().display_type == 'WIRE' and not preview().show_in_front,
-      (preview().display_type, preview().show_in_front))
-
-operators.discard_pending_composite(bpy.context)
-hover._clear_hover(bpy.context)
-check("dropping the pick draws the preview solid again",
-      preview().display_type == 'TEXTURED', preview().display_type)
-
-state.surface_hover_face_id = 12
-check("holding Shift over a surface counts as picking",
-      pr.mesh_build.surface_pick_open(state))
-state.surface_hover_face_id = -1
-state.session_phase = 'ADJUST'
-state.surface_selection = "10"
-check("and nothing outside the PATCH phase does",
-      not pr.mesh_build.surface_pick_open(state))
-state.surface_selection = ""
-state.session_phase = 'PATCH'
-
-# A click on empty space abandons the pick, the same as Esc.
-modal_source = inspect.getsource(_session_cls._modal)
-check("the modal drops a pick on a click over nothing",
-      "if self._hover_face_id is None:" in modal_source
-      and "discard_pending_composite(context)" in modal_source.split(
-          "if self._hover_face_id is None:", 1)[1].split("return", 1)[0])
-
+# Leaving the object, or the session, with a grown patch open does the same.
+open_patch(10)
+operators.edit_patch_surface(bpy.context, obj, 11)
 pr.operators.end_session(bpy.context)
+check("ending the session takes it off the mesh too",
+      patch_data.read_composites(mesh) == {}, patch_data.read_composites(mesh))
 
 
 print()

@@ -72,18 +72,25 @@ def _redraw_update(self: "RetopPatchState", context: bpy.types.Context) -> None:
 
 class RetopPatchState(bpy.types.PropertyGroup):
     active_face_id: bpy.props.IntProperty(name="Active Face Id", default=-1)
-    # The surfaces Shift+click has gathered, as a JSON list of face ids.
-    # On the scene: the operators and the overlay cannot reach the modal.
-    surface_selection: bpy.props.StringProperty(
-        name="Surface Selection", default="", update=_redraw_update)
-    # The composite written to the mesh while surfaces are being picked, or -1.
-    # Every way out of the pick must take it back off.
-    pending_composite_id: bpy.props.IntProperty(
-        name="Pending Composite", default=-1)
-    # The surface Shift+click would take, while Shift is held, or -1.
-    # Written by the modal, read by the overlay.
+    # Whether Shift+click adds details rather than followed surfaces.
+    surface_detail_mode: bpy.props.BoolProperty(
+        name="Flatten Details",
+        description=("Shift+click adds small details the patch passes over as if they "
+                     "were not there, for what a normal map will carry, instead of surfaces "
+                     "it follows. Shift+click a surface of the patch to switch it"),
+        default=False, update=_redraw_update)
+    # The composites before the open patch's first surface edit, as JSON, or "".
+    # Every exit but a commit puts them back (`operators.restore_surface_edits`).
+    surface_edit_origin: bpy.props.StringProperty(name="Surface Edit Origin", default="")
+    # The surface under the cursor while Shift is held, or -1, and what
+    # Shift+click would do there (`operators.plan_surface_edit`): the surfaces
+    # it touches (JSON list), 'ADD' / 'DETAIL' / 'DROP' / 'REFUSED', and why.
+    # Written by the modal, read by the overlay and the click.
     surface_hover_face_id: bpy.props.IntProperty(
         name="Surface Under Cursor", default=-1)
+    surface_hover_take: bpy.props.StringProperty(name="Surfaces Under Cursor", default="")
+    surface_hover_kind: bpy.props.StringProperty(name="Surface Edit", default="")
+    surface_hover_note: bpy.props.StringProperty(name="Surface Edit Note", default="")
     generator_name: bpy.props.StringProperty(name="Generator", default="")
     num_sides: bpy.props.IntProperty(name="Num Sides", default=0)
     # Why the side count should not be trusted, or "" (sides.corners_are_uniform).

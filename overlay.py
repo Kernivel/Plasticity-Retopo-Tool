@@ -72,16 +72,34 @@ COPY_SOURCE_WIDTH = 3.0
 TOOLTIP_COPY = (1.0, 0.82, 0.5, 1.0)
 
 
-# --- the surfaces gathered for the next patch ------------------------------
+# --- the open patch's surfaces, while Shift is held ------------------------
 #
 # Cyan, which nothing else here uses.
 SURFACE_SELECTED_COLOR = (0.30, 0.90, 1.0, 0.95)
 SURFACE_SELECTED_WIDTH = 3.0
-# The surface itself, faintly tinted.
+# The patch's surfaces, faintly tinted.
 SURFACE_FILL_COLOR = (0.30, 0.90, 1.0, 0.22)
-# The surface under the cursor while Shift is held: the same blue, lighter,
-# no outline.
-SURFACE_CANDIDATE_COLOR = (0.30, 0.90, 1.0, 0.10)
+# What Shift+click would add: the same blue, lighter, no outline.
+SURFACE_CANDIDATE_COLOR = (0.30, 0.90, 1.0, 0.18)
+# A detail surface, which the patch passes over: magenta, over the cyan.
+# The candidate in detail mode is the same magenta, lighter.
+SURFACE_DETAIL_COLOR = (0.95, 0.35, 0.85, 0.40)
+SURFACE_DETAIL_CANDIDATE_COLOR = (0.95, 0.35, 0.85, 0.22)
+# What Shift+click would drop: darkened. What it cannot take: red.
+SURFACE_DROP_COLOR = (0.02, 0.02, 0.05, 0.45)
+SURFACE_REFUSED_COLOR = (0.90, 0.28, 0.24, 0.30)
+# By `surface_hover_kind`.
+SURFACE_EDIT_COLORS = {
+    'ADD': SURFACE_CANDIDATE_COLOR,
+    'DETAIL': SURFACE_DETAIL_CANDIDATE_COLOR,
+    'DROP': SURFACE_DROP_COLOR,
+    'REFUSED': SURFACE_REFUSED_COLOR,
+}
+SURFACE_EDIT_DETAILS = {
+    'ADD': "the patch follows its shape",
+    'DETAIL': "the patch passes over it, flat",
+    'DROP': "it becomes a patch of its own again",
+}
 
 
 # --- cracked borders -------------------------------------------------------
@@ -213,16 +231,9 @@ def keybinds_for(
         ]
 
     if phase == 'PATCH':
-        # Always advertised: a modified click is hard to discover. Carries the
-        # count once something is gathered.
-        gathered = len(patch_data.parse_surface_selection(
-            getattr(state, "surface_selection", "")))
-        surfaces = (key("add_surface"),
-                    f"{gathered} surfaces — click one for one patch" if gathered
-                    else "Add surface to patch")
         return [
             ("Click", "Re-edit patch" if hover_committed else "Pick surface"),
-            surfaces,
+            (key("quick_commit"), "Commit as previewed"),
             (key("hand_edit"), "Hand-edit mesh"),
             # Ctrl+Z is not listed: it is Blender's own key.
             mirror,
@@ -262,6 +273,12 @@ def keybinds_for(
         binds.append((key("ngon_mode"), "N-gon (flat faces)"))
     if getattr(state, "editing_committed", False):
         binds.append((key("delete_patch"), "Delete patch"))
+    # Always advertised: a modified click is hard to discover.
+    detail_mode = getattr(state, "surface_detail_mode", False)
+    binds.append((key("add_surface"),
+                  "Add / drop detail" if detail_mode else "Add / drop surface"))
+    binds.append((key("detail_mode"),
+                  "Flatten details: " + ("on" if detail_mode else "off")))
     binds.append(cad_edges)
     binds.append(see_through)
     binds.append((key("match_mode"), "Side highlight: "
@@ -342,12 +359,13 @@ def _draw() -> None:
     _draw_brep_vertices(context, state, region)
 
     scale = max(0.5, getattr(state, "overlay_scale", 1.0))
-    _draw_side_tooltip(state, region, scale)
-    # One tooltip at a time: the side picker's first.
-    if not _side_tooltip_shown(state):
-        # Then the copy source, then the crack report.
-        if not _draw_copy_tooltip(context, state, region, scale):
-            _draw_crack_tooltip(context, state, region, scale)
+    # One tooltip at a time: a surface pick's first, then the side picker's,
+    # then the copy source, then the crack report.
+    if not _draw_surface_tooltip(state, region, scale):
+        _draw_side_tooltip(state, region, scale)
+        if not _side_tooltip_shown(state):
+            if not _draw_copy_tooltip(context, state, region, scale):
+                _draw_crack_tooltip(context, state, region, scale)
 
     font_id = 0
     _set_font_size(font_id, FONT_SIZE * scale)
@@ -936,36 +954,30 @@ def _draw_copy_source(
 def _draw_surface_selection(
     context: bpy.types.Context, state: "state_mod.RetopPatchState"
 ) -> None:
-    """POST_VIEW: tint and outline the surfaces Shift+click has gathered.
+    """POST_VIEW: while Shift is held, the open patch's surfaces and what
+    Shift+click would do to the one under the cursor.
 
     From `cad_display`'s cached edges and triangles.
     """
-    if state.session_phase != 'PATCH':
+    if not mesh_build.surface_pick_open(state) or getattr(state, "corner_edit", False):
         return
-    raw = getattr(state, "surface_selection", "")
-    candidate = getattr(state, "surface_hover_face_id", -1)
-    if not raw and candidate == -1:
-        return
-    obj = bpy.data.objects.get(getattr(state, "session_object_name", ""))
-    if obj is None or obj.type != 'MESH':
+    obj = bpy.data.objects.get(getattr(state, "source_object_name", "")
+                               or getattr(state, "session_object_name", ""))
+    face_id = getattr(state, "active_face_id", -1)
+    if obj is None or obj.type != 'MESH' or face_id == -1:
         return
 
-    # From the second surface on, the pick is a pending composite: draw that.
-    pending = getattr(state, "pending_composite_id", -1)
-    face_ids = ([pending] if pending != -1
-                else patch_data.parse_surface_selection(raw))
-
-    outline = []
-    fill = []
-    for face_id in face_ids:
-        outline.extend(cad_display.edge_segments(obj.data, face_id))
-        fill.extend(cad_display.patch_triangles(obj.data, face_id))
-
-    # The candidate is a raw surface, which a composite may have absorbed.
-    candidate_fill = (cad_display.patch_triangles(obj.data, candidate, surfaces=True)
-                      if candidate != -1 else [])
-    if not outline and not fill and not candidate_fill:
-        return
+    outline = cad_display.edge_segments(obj.data, face_id)
+    fill = cad_display.patch_triangles(obj.data, face_id)
+    # Details and the hovered surfaces are raw surfaces.
+    detail_fill = []
+    for surface in patch_data.analyse(obj.data).composite_details.get(face_id, ()):
+        detail_fill.extend(cad_display.patch_triangles(obj.data, surface, surfaces=True))
+    take_fill = []
+    for surface in patch_data.parse_surface_selection(getattr(state, "surface_hover_take", "")):
+        take_fill.extend(cad_display.patch_triangles(obj.data, surface, surfaces=True))
+    take_color = SURFACE_EDIT_COLORS.get(getattr(state, "surface_hover_kind", ""),
+                                         SURFACE_CANDIDATE_COLOR)
 
     matrix = obj.matrix_world
     rv3d = context.region_data
@@ -977,10 +989,30 @@ def _draw_surface_selection(
         return _towards_viewer([matrix @ point for point in points], rv3d)
 
     # Fills first, outline over them.
-    _draw_tri_batch(place(candidate_fill), SURFACE_CANDIDATE_COLOR)
     _draw_tri_batch(place(fill), SURFACE_FILL_COLOR)
+    _draw_tri_batch(place(detail_fill), SURFACE_DETAIL_COLOR)
+    _draw_tri_batch(place(take_fill), take_color)
     _draw_line_batch(place(outline), SURFACE_SELECTED_COLOR, SURFACE_SELECTED_WIDTH)
     gpu.state.blend_set('NONE')
+
+
+def _draw_surface_tooltip(
+    state: "state_mod.RetopPatchState", region: bpy.types.Region, scale: float
+) -> bool:
+    """What Shift+click would do to the surface under the cursor. Returns
+    whether anything was drawn."""
+    if not mesh_build.surface_pick_open(state) or getattr(state, "corner_edit", False):
+        return False
+    kind = getattr(state, "surface_hover_kind", "")
+    note = getattr(state, "surface_hover_note", "")
+    if not kind or not note:
+        return False
+    if kind == 'REFUSED':
+        _draw_tooltip_box(region, scale, "Can't change the patch here", note, TOOLTIP_CRACK)
+    else:
+        _draw_tooltip_box(region, scale, f"{keymap.describe('add_surface')}: {note}",
+                          SURFACE_EDIT_DETAILS.get(kind, ""), TOOLTIP_TEXT)
+    return True
 
 
 def _crack_source(

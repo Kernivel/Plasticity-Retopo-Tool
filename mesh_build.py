@@ -561,6 +561,7 @@ def reanchor_composites(source_obj: bpy.types.Object, result_obj: bpy.types.Obje
     at_face = _source_patch_lookup(
         source_obj, _result_to_source(source_obj, result_obj), surfaces=True)
     tags = _patch_ids_of_faces(result_obj.data)
+    details = patch_data.read_composite_details(mesh)
 
     restored = 0
     for composite_id in dropped:
@@ -569,7 +570,10 @@ def reanchor_composites(source_obj: bpy.types.Object, result_obj: bpy.types.Obje
         points = anchors.get(composite_id)
         if points and len(points) == len(stored[composite_id]):
             found = list(dict.fromkeys(at_anchor(mathutils.Vector(p)) for p in points))
+        # Anchors are parallel to the surfaces, so they say which is which.
+        renamed = dict(zip(old, found)) if len(found) == len(old) else {}
         if len(found) != len(old) or None in found:
+            renamed = {}
             found = []
             for index, tag in enumerate(tags):
                 if tag != composite_id:
@@ -583,11 +587,14 @@ def reanchor_composites(source_obj: bpy.types.Object, result_obj: bpy.types.Obje
                 or not declared.issuperset(found) or claimed.intersection(found)):
             continue
         stored[composite_id] = [int(s) for s in found]
+        # Found from its faces, a detail cannot be told apart: it is followed.
+        details[composite_id] = [renamed[d] for d in details.get(composite_id, ())
+                                 if d in renamed]
         claimed.update(found)
         restored += 1
 
     if restored:
-        patch_data.write_composites(mesh, stored)
+        patch_data.write_composites(mesh, stored, details)
         print(f"[Plasticity Retop] Found the surfaces of {restored} multi-surface "
               f"patch(es) of '{source_obj.name}' again")
     return restored
@@ -1458,10 +1465,9 @@ def refresh_preview_appearance(context: bpy.types.Context) -> None:
 
 
 def surface_pick_open(state: "state_mod.RetopPatchState") -> bool:
-    """Whether Shift+click surfaces are being gathered, or about to be."""
-    return (getattr(state, "session_phase", "") == 'PATCH'
-            and (bool(getattr(state, "surface_selection", ""))
-                 or getattr(state, "surface_hover_face_id", -1) != -1))
+    """Whether Shift is held over a surface of the open patch's object."""
+    return (getattr(state, "session_phase", "") == 'ADJUST'
+            and getattr(state, "surface_hover_face_id", -1) != -1)
 
 
 def ensure_result_object(

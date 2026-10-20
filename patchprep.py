@@ -17,6 +17,7 @@ from . import sides as sides_mod
 
 if TYPE_CHECKING:
     import bpy
+    from mathutils.bvhtree import BVHTree
 
 # One boundary loop's sides, already resolved to points.
 LoopSides = list[list[mathutils.Vector]]
@@ -255,8 +256,10 @@ def patch_is_planar(
     Polygon normals only: it runs on every hover.
     """
     face_id_of_poly = patch_data.analyse(mesh).face_id_of_poly
+    # Detail surfaces are flattened, so their shape does not count.
+    detail = detail_polygons(mesh, face_id)
     normals = [mesh.polygons[i].normal for i, fid in enumerate(face_id_of_poly)
-               if fid == face_id]
+               if fid == face_id and i not in detail]
     if not normals:
         return False
 
@@ -270,3 +273,78 @@ def patch_is_planar(
     limit = math.radians(tolerance_degrees)
     return all(normal.length > 1e-9 and average.angle(normal, 0.0) <= limit
                for normal in normals)
+
+
+def detail_polygons(mesh: "bpy.types.Mesh", face_id: int) -> set[int]:
+    """The polygons of patch `face_id` lying on one of its detail surfaces.
+
+    Empty for anything but a composite with details.
+    """
+    analysis = patch_data.analyse(mesh)
+    details = analysis.composite_details.get(face_id)
+    patch = analysis.patches.get(face_id)
+    if not details or patch is None:
+        return set()
+    surface_of_poly = patch_data.analyse_surfaces(mesh).face_id_of_poly
+    return {i for i in patch.poly_indices if surface_of_poly[i] in details}
+
+
+def reprojection_bvh(mesh: "bpy.types.Mesh", face_id: int) -> "BVHTree | None":
+    """The surface a patch's interior is reprojected onto.
+
+    The patch's own polygons, with its detail surfaces replaced by a cap across
+    their rim. Never a hole: `find_nearest` would answer with the rim.
+    See "A detail surface is covered, not followed" in CLAUDE.md.
+    """
+    analysis = patch_data.analyse(mesh)
+    patch = analysis.patches.get(face_id)
+    if patch is None:
+        return None
+    detail = detail_polygons(mesh, face_id)
+    kept = [i for i in patch.poly_indices if i not in detail]
+    if not detail or not kept:
+        return geometry.build_bvh_for_polygons(mesh, patch.poly_indices)
+    return geometry.build_bvh_for_polygons(
+        mesh, kept, detail_caps(mesh, analysis, sorted(detail), kept))
+
+
+def detail_caps(
+    mesh: "bpy.types.Mesh",
+    analysis: patch_data.MeshPatches,
+    detail: list[int],
+    kept: list[int],
+) -> "list[tuple[mathutils.Vector, mathutils.Vector, mathutils.Vector]]":
+    """Triangles closing every rim the `detail` polygons leave in `kept`.
+
+    A loop wound against the surface around it is a hole *in* the detail
+    region, i.e. kept geometry, and is not capped.
+    """
+    region = patch_data.Patch(face_id=-1, poly_indices=list(detail))
+    loops = patch_data.compute_boundary_loops(
+        mesh, region, analysis.face_id_of_poly, analysis.weld_map)
+    weld_map = analysis.weld_map
+    positions = analysis.positions
+
+    # The kept surface's normal at each rim vertex, area-weighted.
+    rim = {vertex for loop in loops for vertex in loop}
+    around: dict[int, mathutils.Vector] = {}
+    for index in kept:
+        poly = mesh.polygons[index]
+        weighted = poly.normal * poly.area
+        for vi in poly.vertices:
+            welded = weld_map[vi]
+            if welded in rim:
+                around[welded] = around.get(welded, mathutils.Vector()) + weighted
+
+    caps = []
+    for loop in loops:
+        points = [positions[vertex] for vertex in loop]
+        reference = mathutils.Vector((0.0, 0.0, 0.0))
+        for vertex in loop:
+            reference += around.get(vertex, mathutils.Vector())
+        area = geometry.loop_area_vector(points)
+        if reference.length > 1e-12 and area.dot(reference) < 0.0:
+            continue
+        caps.extend(geometry.cap_triangles(
+            points, reference if reference.length > 1e-12 else area))
+    return caps
