@@ -62,7 +62,8 @@ def allocate_segments(
     fixed = sum(pins.values())
 
     total = max(int(total), n)
-    if fixed + len(free) > total:
+    # With no free side left, the pins must make the total exactly.
+    if fixed + len(free) > total or (not free and fixed != total):
         pins, free, fixed = {}, list(range(n)), 0
 
     if not free:

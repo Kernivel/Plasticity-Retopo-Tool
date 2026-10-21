@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 import sys
 
 import bpy
@@ -462,6 +463,21 @@ def prepare_for_generation(
         keep_holes=ngon)
 
 
+def _generate_safely(
+    state: state_mod.RetopPatchState, generator: object, build: Callable[[], object]
+) -> object | None:
+    """Run a generator, or return None and say why when it refuses the patch.
+
+    A hover calls this: a generator error must never end the session.
+    """
+    try:
+        return build()
+    except ValueError as exc:
+        print(f"Retop: {generator.name} could not fill this patch: {exc}")
+        state.generator_note = f"{generator.name} could not fill this patch: {exc}"
+        return None
+
+
 def _generate_for_face(
     context: bpy.types.Context,
     obj: bpy.types.Object,
@@ -554,10 +570,14 @@ def _generate_for_face(
         settings = {"ngon_angle": state.ngon_angle, "side_segments": forced}
         if prepared.has_holes:
             # One more n-gon per hole.
-            result = generator.generate_holed(prepared.loops_sides, settings)
+            result = _generate_safely(
+                state, generator, lambda: generator.generate_holed(prepared.loops_sides, settings))
         else:
             settings = dict(settings, side_segments=settings["side_segments"][0])
-            result = generator.generate(prepared.sides, settings)
+            result = _generate_safely(
+                state, generator, lambda: generator.generate(prepared.sides, settings))
+        if result is None:
+            return None
         num_sides = len(corner_source_ids)
         mesh_build.update_preview_object(context, obj, result, corner_source_ids)
         return PatchPreview(generator, num_sides, prepared.num_loops,
@@ -685,7 +705,10 @@ def _generate_for_face(
         span_settings["locked_loops"] = sorted(sidematch.applied_loops())
         # And which of their sides, with each one's count.
         span_settings["matched_sides"] = sidematch.applied_side_counts()
-    result = generator.generate(generation_input, span_settings, bvh=bvh)
+    result = _generate_safely(
+        state, generator, lambda: generator.generate(generation_input, span_settings, bvh=bvh))
+    if result is None:
+        return None
 
     # Relax the interior; the boundary stays put. Needs the BVH.
     if bvh is not None:
