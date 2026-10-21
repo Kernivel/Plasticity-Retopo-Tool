@@ -329,7 +329,9 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   goes through `sidematch.span_base`.
 - **A multi-side ring rim pins matched sides.** `sidematch.applied_side_counts`
   feeds `ring.allocate_segments(pinned=...)`; a pin set that cannot fit is
-  dropped whole. `tests/test_ring_multiside_match.py`.
+  dropped whole. With every side pinned, the pins must make the total exactly,
+  or both rims would come out with different counts.
+  `tests/test_ring_multiside_match.py`, `tests/test_ring_degenerate.py`.
 - **N-gon mode**: one face following the boundary, for flat faces only
   (`operators.ngon_blocker`, `patch_is_planar`, `ngon_planar_tolerance`; it
   writes `ngon_available` / `ngon_unavailable_reason`). The boundary is
@@ -430,6 +432,10 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   viewport, before the area check.
 - **Raycasting looks through obstacles**: the addon's own meshes, hidden
   objects, non-Plasticity meshes. The step past a hit scales with distance.
+- **A generator error never ends the session.** `_generate_safely` turns a
+  `ValueError` into a refused patch with a `state.generator_note`: a hover
+  runs generation, and the modal stops on any exception.
+  `tests/test_ring_degenerate.py`.
 - **Hover hysteresis** keeps the current patch unless a new one is clearly in
   front (`_keeps_current_hover`, `pick_depth_tolerance`).
 - **Session state lives in the scene, the modal does not.**
