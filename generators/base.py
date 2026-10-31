@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 class GenerationResult:
     __slots__ = ("verts", "faces", "uvs", "corner_local_indices", "boundary_local_indices",
-                 "side_allocation")
+                 "side_allocation", "axis_alignment")
 
     def __init__(
         self,
@@ -28,6 +28,8 @@ class GenerationResult:
         # from a span. A Ring gives one list per loop, an N-gon one flat list
         # (all loops concatenated).
         self.side_allocation: tuple[list[int], list[int]] | list[int] | None = None
+        # A Ring's (axis, reason, guide) from its axis alignment, else None.
+        self.axis_alignment: tuple[str, str, object] | None = None
         self.verts = verts  # list[Vector], local/object space
         self.faces = faces  # list[tuple[int, ...]]
         self.uvs = uvs if uvs is not None else [(0.0, 0.0)] * len(verts)  # list[(u, v)], one per vert

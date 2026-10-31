@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 import sys
 
 import bpy
@@ -462,6 +463,63 @@ def prepare_for_generation(
         keep_holes=ngon)
 
 
+def _generate_safely(
+    state: state_mod.RetopPatchState, generator: object, build: Callable[[], object]
+) -> object | None:
+    """Run a generator, or return None and say why when it refuses the patch.
+
+    A hover calls this: a generator error must never end the session.
+    """
+    try:
+        return build()
+    except ValueError as exc:
+        print(f"Retop: {generator.name} could not fill this patch: {exc}")
+        state.generator_note = f"{generator.name} could not fill this patch: {exc}"
+        return None
+
+
+def _report_ring_axis(
+    state: state_mod.RetopPatchState,
+    obj: bpy.types.Object,
+    result: object | None,
+) -> None:
+    """Write what the ring's axis alignment did, for the panel and overlay.
+
+    Clears both for any other patch.
+    """
+    alignment = getattr(result, "axis_alignment", None)
+    if alignment is None:
+        state.ring_axis_note = ""
+        state.ring_axis_ok = False
+        overlay.ring_axis_guide = None
+        return
+
+    axis, reason, guide = alignment
+    auto = state.ring_axis == 'AUTO'
+    if state.ring_axis == 'OFF':
+        note, ok = "Axis alignment off", False
+    elif axis:
+        note = f"Aligned to {axis}" + (" (auto)" if auto else "")
+        ok = True
+        # Odd counts leave no vertex opposite the first one.
+        if result.side_allocation and sum(result.side_allocation[0]) % 2:
+            note = f"Only one side on {axis}: make Around even"
+            ok = False
+    else:
+        note, ok = f"Not aligned: {reason}", False
+    state.ring_axis_note = note
+    state.ring_axis_ok = ok
+
+    # Drawn while the axis was found, even with an odd Around.
+    if axis and guide is not None:
+        # The target diameter along the axis.
+        start, far = guide
+        matrix = obj.matrix_world
+        overlay.ring_axis_guide = (matrix @ start, matrix @ far, axis)
+    else:
+        overlay.ring_axis_guide = None
+
+
 def _generate_for_face(
     context: bpy.types.Context,
     obj: bpy.types.Object,
@@ -554,10 +612,14 @@ def _generate_for_face(
         settings = {"ngon_angle": state.ngon_angle, "side_segments": forced}
         if prepared.has_holes:
             # One more n-gon per hole.
-            result = generator.generate_holed(prepared.loops_sides, settings)
+            result = _generate_safely(
+                state, generator, lambda: generator.generate_holed(prepared.loops_sides, settings))
         else:
             settings = dict(settings, side_segments=settings["side_segments"][0])
-            result = generator.generate(prepared.sides, settings)
+            result = _generate_safely(
+                state, generator, lambda: generator.generate(prepared.sides, settings))
+        if result is None:
+            return None
         num_sides = len(corner_source_ids)
         mesh_build.update_preview_object(context, obj, result, corner_source_ids)
         return PatchPreview(generator, num_sides, prepared.num_loops,
@@ -685,7 +747,12 @@ def _generate_for_face(
         span_settings["locked_loops"] = sorted(sidematch.applied_loops())
         # And which of their sides, with each one's count.
         span_settings["matched_sides"] = sidematch.applied_side_counts()
-    result = generator.generate(generation_input, span_settings, bvh=bvh)
+        span_settings["align_axis"] = state.ring_axis
+    result = _generate_safely(
+        state, generator, lambda: generator.generate(generation_input, span_settings, bvh=bvh))
+    _report_ring_axis(state, obj, result if prepared.is_ring else None)
+    if result is None:
+        return None
 
     # Relax the interior; the boundary stays put. Needs the BVH.
     if bvh is not None:
@@ -973,8 +1040,43 @@ def ray_from_window(
         return None, None  # cursor is outside the viewport (e.g. over the N-panel)
 
     coord = (x, y)
-    return (view3d_utils.region_2d_to_origin_3d(region, rv3d, coord),
-            view3d_utils.region_2d_to_vector_3d(region, rv3d, coord))
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
+    if not rv3d.is_perspective:
+        origin = _ortho_ray_start(context, origin, direction)
+    return origin, direction
+
+
+def _ortho_ray_start(
+    context: bpy.types.Context,
+    origin: mathutils.Vector,
+    direction: mathutils.Vector,
+) -> mathutils.Vector:
+    """Move an orthographic ray's origin up to just before the scene's meshes.
+
+    Blender starts it at the far clip distance behind the view. The
+    look-through step in `_raycast_patch_ray` scales with distance, so from
+    there it jumps past a thin surface under the preview.
+    Never moves the origin back.
+    """
+    nearest = None
+    farthest = None
+    for obj in getattr(context, "visible_objects", ()) or ():
+        if obj.type != 'MESH':
+            continue
+        matrix = obj.matrix_world
+        for corner in obj.bound_box:
+            along = (matrix @ mathutils.Vector(corner) - origin).dot(direction)
+            nearest = along if nearest is None else min(nearest, along)
+            farthest = along if farthest is None else max(farthest, along)
+    if nearest is None:
+        return origin
+    # A margin, so a mesh's front face is never behind the start.
+    margin = max(1e-4, (farthest - nearest) * 0.01)
+    advance = nearest - margin
+    if advance <= 0.0:
+        return origin
+    return origin + direction * advance
 
 
 def _raycast_patch(
@@ -3299,6 +3401,37 @@ class RETOP_OT_apply_mirror(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class RETOP_OT_reread_patches(bpy.types.Operator):
+    """Re-read which patch every face of the retopology sits on."""
+    bl_idname = "retop.reread_patches"
+    bl_label = "Re-read Patches"
+    bl_description = ("Find the patch under every face again, for faces made outside the addon, "
+                      "e.g. by an applied Mirror or Array modifier. Edit and match them after")
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        if context.mode != 'OBJECT':
+            return False
+        state = context.scene.plasticity_retop
+        if state.session_phase == 'ADJUST' and session_is_running():
+            return False
+        source, result = mesh_build.mirror_target(context)
+        return source is not None and result is not None
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        source, result = mesh_build.mirror_target(context)
+        if source is None or result is None:
+            self.report({'WARNING'}, "No retopology to re-read")
+            return {'CANCELLED'}
+        faces, corners, _composites = mesh_build.reconcile_patch_tracking(
+            context, source, force=True)
+        update_committed_count(context, source)
+        push_undo("Retop: re-read patches")
+        self.report({'INFO'}, f"Re-read {faces} face(s), {corners} corner(s)")
+        return {'FINISHED'}
+
+
 class RETOP_OT_toggle_see_through(bpy.types.Operator):
     bl_idname = "retop.toggle_see_through"
     bl_label = "Retopo Through Meshes"
@@ -3575,6 +3708,82 @@ class RETOP_OT_toggle_ngon(bpy.types.Operator):
         state.ngon_mode = not state.ngon_mode
         state.typed_span = ""
         return {'FINISHED'}
+
+
+class RETOP_OT_ring_axis_prompt(bpy.types.Operator):
+    """R, then X / Y / Z: pick the axis the open ring lines up with.
+
+    A modal above the session's, so it sees the axis keys first.
+    The same axis again turns alignment off. A goes back to auto.
+    """
+    bl_idname = "retop.ring_axis_prompt"
+    bl_label = "Align Ring"
+    bl_description = ("Line the ring's edges up with a local axis: press R, then X, Y or Z. "
+                       "The same axis again turns it off, A picks it automatically")
+    bl_options = {'REGISTER'}
+
+    # Keys the prompt answers to, after R.
+    AXIS_KEYS = ('X', 'Y', 'Z')
+    AUTO_KEY = 'A'
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        state = context.scene.plasticity_retop
+        return (_in_phase(context, 'ADJUST')
+                and state.generator_name == constants.RING
+                and not state.ngon_mode)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        if context.window is None:
+            return {'CANCELLED'}
+        state = context.scene.plasticity_retop
+        if context.workspace:
+            context.workspace.status_text_set(
+                f"Align ring   |   X / Y / Z: axis   |   {self.AUTO_KEY}: auto   |   "
+                f"Esc: cancel   |   now: {state.ring_axis.title()}")
+        overlay.ring_axis_armed = True
+        _tag_viewports_redraw(context)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
+        # The session keeps its timer and hover.
+        if event.type in {'TIMER', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
+            return {'PASS_THROUGH'}
+        if not keymap.is_press(event) or event.type in {
+                'LEFT_ALT', 'RIGHT_ALT', 'LEFT_SHIFT', 'RIGHT_SHIFT',
+                'LEFT_CTRL', 'RIGHT_CTRL', 'OSKEY'}:
+            return {'RUNNING_MODAL'}
+
+        state = context.scene.plasticity_retop
+        if event.type in self.AXIS_KEYS:
+            # The same axis again turns it off.
+            wanted = 'OFF' if state.ring_axis == event.type else event.type
+        elif event.type == self.AUTO_KEY:
+            wanted = 'AUTO'
+        else:
+            self._finish(context)
+            if event.type not in {'ESC', 'RIGHTMOUSE'}:
+                self.report({'INFO'}, "Align cancelled: X, Y, Z or A picks")
+            return {'CANCELLED'}
+
+        self._finish(context)
+        # The update callback regenerates the preview.
+        state.ring_axis = wanted
+        self.report({'INFO'} if state.ring_axis_ok or wanted == 'OFF' else {'WARNING'},
+                    state.ring_axis_note or f"Ring axis: {wanted.title()}")
+        return {'FINISHED'}
+
+    def _finish(self, context: bpy.types.Context) -> None:
+        """Every exit goes through here, or the hint stays armed."""
+        overlay.ring_axis_armed = False
+        if context.workspace is not None:
+            state = context.scene.plasticity_retop
+            if state.session_active and session_is_running():
+                context.workspace.status_text_set(phase_status(state.session_phase))
+            else:
+                context.workspace.status_text_set(None)
+        _tag_viewports_redraw(context)
 
 
 class RETOP_OT_toggle_match_mode(bpy.types.Operator):
@@ -3976,11 +4185,13 @@ CLASSES = (
     RETOP_OT_mirror_axis,
     RETOP_OT_mirror,
     RETOP_OT_apply_mirror,
+    RETOP_OT_reread_patches,
     RETOP_OT_toggle_see_through,
     RETOP_OT_local_view,
     RETOP_OT_nudge_span,
     RETOP_OT_toggle_span_axis,
     RETOP_OT_toggle_ngon,
+    RETOP_OT_ring_axis_prompt,
     RETOP_OT_reset_ngon_counts,
     RETOP_OT_reset_sharp_edges,
     RETOP_OT_toggle_match_mode,

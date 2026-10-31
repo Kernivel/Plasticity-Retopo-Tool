@@ -354,6 +354,14 @@ def _draw_active_patch(
     # Relaxation needs reprojection: greyed out without it.
     relax.enabled = state.reproject
     relax.prop(state, "relax_iterations")
+    if state.generator_name == constants.RING and not state.ngon_mode:
+        axis = box.column(align=True)
+        axis.label(text=f"Align Ring ({keymap.describe('ring_axis')} then X/Y/Z)")
+        axis.row(align=True).prop(state, "ring_axis", expand=True)
+        if state.ring_axis_note:
+            axis.label(text=state.ring_axis_note,
+                       icon=('CHECKMARK' if state.ring_axis_ok
+                             else 'INFO' if state.ring_axis == 'OFF' else 'ERROR'))
 
     row = box.row(align=True)
     row.operator("retop.commit_patch",
@@ -452,12 +460,16 @@ def _draw_tweak_settings(
     """
     body.separator()
     body.label(text="Hand-Edit Setup", icon='SNAP_VERTEX')
-    body.prop(state, "tweak_auto_merge")
-    body.prop(state, "tweak_merge_distance")
-    body.prop(state, "tweak_snap_surface")
+    body.prop(state, "tweak_apply_setup")
+    # Greyed out while the setup is off.
+    options = body.column(align=True)
+    options.active = state.tweak_apply_setup
+    options.prop(state, "tweak_auto_merge")
+    options.prop(state, "tweak_merge_distance")
+    options.prop(state, "tweak_snap_surface")
     # Not part of the tool-settings snapshot: takes effect at once.
-    body.separator()
-    body.prop(state, "tweak_draw_in_front")
+    options.separator()
+    options.prop(state, "tweak_draw_in_front")
 
 
 def _draw_tab_patch(
@@ -671,6 +683,12 @@ def _draw_tab_output(
     sub_sharp.prop(state, "sharp_edge_angle")
     sub_sharp.label(text="Sharp edges you set by hand are kept", icon='INFO')
     sub_sharp.operator("retop.reset_sharp_edges", icon='LOOP_BACK')
+
+    body = layout.box().column()
+    body.label(text="Patch Tracking", icon='FILE_REFRESH')
+    body.separator()
+    body.label(text="After an applied modifier or a duplicate", icon='INFO')
+    body.operator("retop.reread_patches", icon='FILE_REFRESH')
 
     body = layout.box().column()
     body.label(text="Collections", icon='OUTLINER_COLLECTION')

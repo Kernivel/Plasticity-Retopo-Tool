@@ -189,6 +189,18 @@ cursor_window: "tuple[float, float] | None" = None
 # "Re-edit patch".
 hover_committed: bool = False
 
+# True while `retop.ring_axis_prompt` waits for an axis key.
+ring_axis_armed: bool = False
+# (world start, world end, axis name) of the aligned ring's guide, or None.
+# Written by `operators._report_ring_axis`.
+ring_axis_guide: "tuple[mathutils.Vector, mathutils.Vector, str] | None" = None
+# Blender's axis colours.
+RING_AXIS_COLORS = {
+    'X': (1.0, 0.2, 0.32, 1.0),
+    'Y': (0.55, 0.86, 0.0, 1.0),
+    'Z': (0.16, 0.56, 1.0, 1.0),
+}
+
 
 def keybinds_for(
     state: "state_mod.RetopPatchState",
@@ -246,6 +258,16 @@ def keybinds_for(
     # getattr: a draw handler can fire mid-reload.
     commit_label = "Replace patch" if getattr(state, "editing_committed", False) else "Commit"
 
+    # The axis prompt owns the next key.
+    if ring_axis_armed:
+        now = getattr(state, "ring_axis", 'AUTO')
+        return [
+            ("X / Y / Z", "Align ring (same axis: off)"),
+            ("A", "Auto axis"),
+            ("Esc", "Cancel"),
+            ("Now", now.title()),
+        ]
+
     # The corner editor owns the click, Enter and Esc while open.
     if getattr(state, "corner_edit", False):
         return [
@@ -271,6 +293,9 @@ def keybinds_for(
         if state.generator_name in constants.TWO_SPAN_GENERATORS:
             binds.append((key("span_axis"), f"U/V direction (now {state.span_axis})"))
         binds.append((key("ngon_mode"), "N-gon (flat faces)"))
+        if state.generator_name == constants.RING:
+            note = getattr(state, "ring_axis_note", "") or "Align ring"
+            binds.append((key("ring_axis"), note))
     if getattr(state, "editing_committed", False):
         binds.append((key("delete_patch"), "Delete patch"))
     # Always advertised: a modified click is hard to discover.
@@ -827,6 +852,28 @@ def _side_tooltip_shown(state: "state_mod.RetopPatchState") -> bool:
     return 0 <= getattr(state, "hovered_side", -1) < len(sidematch.active_sides())
 
 
+def _draw_ring_axis_guide(state: "state_mod.RetopPatchState") -> None:
+    """POST_VIEW: the line the aligned ring's edges run along, in axis colour."""
+    guide = ring_axis_guide
+    if guide is None or getattr(state, "generator_name", "") != constants.RING:
+        return
+    if getattr(state, "ngon_mode", False):
+        return
+    start, end, axis = guide
+    color = RING_AXIS_COLORS.get(axis, (1.0, 1.0, 1.0, 1.0))
+    shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    viewport = gpu.state.viewport_get()
+    shader.bind()
+    shader.uniform_float("viewportSize", (viewport[2], viewport[3]))
+    shader.uniform_float("lineWidth", 2.5)
+    shader.uniform_float("color", color)
+    gpu.state.blend_set('ALPHA')
+    # Always on top: it crosses the hole.
+    gpu.state.depth_test_set('NONE')
+    batch_for_shader(shader, 'LINES', {"pos": [start, end]}).draw(shader)
+    gpu.state.blend_set('NONE')
+
+
 def _draw_lines() -> None:
     """POST_VIEW: every line drawn in the scene. The dots are in `_draw`.
     """
@@ -844,6 +891,7 @@ def _draw_lines() -> None:
 
     if state.session_phase != 'ADJUST':
         return
+    _draw_ring_axis_guide(state)
     # The corner editor or the side picker, never both.
     if getattr(state, "corner_edit", False):
         _draw_corner_groups(state)

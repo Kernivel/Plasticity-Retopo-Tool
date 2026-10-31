@@ -62,7 +62,8 @@ def allocate_segments(
     fixed = sum(pins.values())
 
     total = max(int(total), n)
-    if fixed + len(free) > total:
+    # With no free side left, the pins must make the total exactly.
+    if fixed + len(free) > total or (not free and fixed != total):
         pins, free, fixed = {}, list(range(n)), 0
 
     if not free:
@@ -324,6 +325,92 @@ def phase_align(
     return best[1] if best else []
 
 
+# The object's local axes, in the order ties are broken.
+AXIS_NAMES = ('X', 'Y', 'Z')
+_LOCAL_AXES = (mathutils.Vector((1.0, 0.0, 0.0)),
+               mathutils.Vector((0.0, 1.0, 0.0)),
+               mathutils.Vector((0.0, 0.0, 1.0)))
+# An axis this far out of the loop's plane is not used.
+AXIS_MIN_IN_PLANE = 0.5
+
+
+def loop_centre(points: list[mathutils.Vector]) -> mathutils.Vector:
+    """Centre of a closed polyline, weighted by arc length.
+
+    Never the mean of the points: a rim is cut finer where it meets other
+    faces, which pulls the mean off centre.
+    """
+    total = 0.0
+    weighted = mathutils.Vector((0.0, 0.0, 0.0))
+    n = len(points)
+    for i in range(n):
+        a, b = points[i], points[(i + 1) % n]
+        length = (b - a).length
+        weighted += (a + b) * (0.5 * length)
+        total += length
+    if total <= 1e-12:
+        return sum(points, mathutils.Vector((0.0, 0.0, 0.0))) / max(1, n)
+    return weighted / total
+
+
+def axis_phase(
+    points: list[mathutils.Vector], wanted: str = 'AUTO'
+) -> tuple[float | None, str, str]:
+    """Where a rung should start so it lies on a local axis plane.
+
+    Returns (arc length, axis name, reason). The arc length is None when no
+    alignment fits, and `reason` says why.
+    The rung plane holds the loop centre, the loop normal and one local axis.
+    `wanted` is 'AUTO' or an axis name. 'AUTO' takes the in-plane axis whose
+    rung plane passes nearest the object origin, where a mirror sits.
+    """
+    if len(points) < 3:
+        return None, "", "rim is degenerate"
+    normal = loop_area_vector(points)
+    if normal.length < 1e-12:
+        return None, "", "rim is degenerate"
+    normal.normalize()
+    centre = loop_centre(points)
+
+    best = None
+    for order, (name, axis) in enumerate(zip(AXIS_NAMES, _LOCAL_AXES)):
+        if wanted != 'AUTO' and name != wanted:
+            continue
+        along = axis - normal * axis.dot(normal)
+        if along.length < AXIS_MIN_IN_PLANE:
+            continue
+        along.normalize()
+        plane = along.cross(normal).normalized()
+        score = (round(abs(centre.dot(plane)), 9), order)
+        if best is None or score < best[0]:
+            best = (score, name, along, plane)
+    if best is None:
+        if wanted != 'AUTO':
+            return None, "", f"{wanted} runs through the hole"
+        return None, "", "no axis lies in the ring plane"
+    _score, name, along, plane = best
+
+    # Where the loop crosses the rung plane, on the axis's positive side.
+    n = len(points)
+    travelled = 0.0
+    found = None
+    for i in range(n):
+        a, b = points[i], points[(i + 1) % n]
+        segment = (b - a).length
+        side_a = (a - centre).dot(plane)
+        side_b = (b - centre).dot(plane)
+        if segment > 1e-12 and (side_a <= 0.0 < side_b or side_b <= 0.0 < side_a):
+            factor = side_a / (side_a - side_b)
+            hit = a.lerp(b, factor)
+            reach = (hit - centre).dot(along)
+            if reach > 0.0 and (found is None or reach > found[0]):
+                found = (reach, travelled + factor * segment)
+        travelled += segment
+    if found is None:
+        return None, "", f"rim does not cross the {name} plane"
+    return found[1], name, ""
+
+
 def align_rings(
     outer: list[mathutils.Vector], inner: list[mathutils.Vector]
 ) -> tuple[list[mathutils.Vector], dict[int, int]]:
@@ -418,8 +505,32 @@ class RingGenerator(Generator):
         lead_sides, free_sides = loops[lead_index], loops[free_index]
         outer_sides = loops[0]  # for the winding check further down
 
-        lead, lead_corners, lead_alloc = ring_from_sides(
-            lead_sides, around, pins_for[lead_index])
+        # A cornerless, unmatched lead rim may start on a local axis plane
+        # (`align_axis`, configurable in the UI). Its corner moves off the
+        # source vertex, so it is emitted as NO_CORNER.
+        wanted_axis = span_settings.get("align_axis", 'OFF')
+        lead_aligned = False
+        aligned_axis, align_reason, align_guide = "", "", None
+        if wanted_axis != 'OFF':
+            if len(lead_sides) != 1:
+                align_reason = "rim has corners"
+            elif lead_index in locked or pins_for[lead_index]:
+                align_reason = "rim is matched to a neighbour"
+            else:
+                rim = closed_points(lead_sides[0])
+                phase, aligned_axis, align_reason = axis_phase(rim, wanted_axis)
+                if phase is not None:
+                    rotated = rotate_closed(rim, phase)
+                    lead = geometry.resample_polyline_by_arclength(
+                        rotated + [rotated[0]], around + 1)[:-1]
+                    lead_corners, lead_alloc = [0], [len(lead)]
+                    lead_aligned = True
+                    # The target: a diameter along the axis, through the centre.
+                    centre = loop_centre(rim)
+                    align_guide = (lead[0], centre + (centre - lead[0]))
+        if not lead_aligned:
+            lead, lead_corners, lead_alloc = ring_from_sides(
+                lead_sides, around, pins_for[lead_index])
         n = len(lead)
         if n < 3:
             raise ValueError("Ring patch boundary is degenerate")
@@ -448,12 +559,12 @@ class RingGenerator(Generator):
             outer, outer_corners, outer_alloc = lead, lead_corners, lead_alloc
             inner, inner_corners, inner_alloc = free, free_corners, free_alloc
             outer_position_of, inner_position_of = lead_position_of, free_position_of
-            outer_phased, inner_phased = False, bool(phased)
+            outer_phased, inner_phased = lead_aligned, bool(phased)
         else:
             outer, outer_corners, outer_alloc = free, free_corners, free_alloc
             inner, inner_corners, inner_alloc = lead, lead_corners, lead_alloc
             outer_position_of, inner_position_of = free_position_of, lead_position_of
-            outer_phased, inner_phased = bool(phased), False
+            outer_phased, inner_phased = bool(phased), lead_aligned
 
         verts = []
         uvs = []
@@ -463,9 +574,10 @@ class RingGenerator(Generator):
             radius = 1.0 - 0.6 * t
             # Boundary rows stay where the loops put them, except a phased rim,
             # which is off the surface and gets reprojected like the interior.
+            # An axis-aligned lead rim stays on its polyline.
             reproject = (0 < r < across
-                         or (inner_phased and r == across)
-                         or (outer_phased and r == 0))
+                         or (inner_phased and r == across and bool(phased))
+                         or (outer_phased and r == 0 and bool(phased)))
             for i in range(n):
                 point = outer[i].lerp(inner[i], t)
                 if reproject and bvh is not None:
@@ -510,4 +622,7 @@ class RingGenerator(Generator):
         result = GenerationResult(verts, faces, uvs, corner_local_indices, boundary_local_indices)
         # Per-side counts, for the commit path to register.
         result.side_allocation = (outer_alloc, inner_alloc)
+        # What the axis alignment did, for the panel and the overlay.
+        result.axis_alignment = (aligned_axis if lead_aligned else "",
+                                 align_reason, align_guide)
         return result

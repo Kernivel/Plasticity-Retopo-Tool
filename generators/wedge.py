@@ -55,8 +55,8 @@ class WedgeGenerator(Generator):
         # Both curves run A -> B once the second one is reversed, so the patch
         # becomes a Coons quad whose left and right sides collapse to the two
         # corner points.
-        curve_0 = geometry.resample_polyline_by_arclength(side_ab, span_u + 1)
-        curve_1 = geometry.resample_polyline_by_arclength(list(reversed(side_ba)), span_u + 1)
+        curve_0, curve_1 = geometry.resample_opposite_pair(
+            side_ab, list(reversed(side_ba)), span_u + 1)
 
         corner_a = curve_0[0]
         corner_b = curve_0[-1]

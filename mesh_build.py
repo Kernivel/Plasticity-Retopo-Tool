@@ -347,6 +347,8 @@ ADOPTION_CENTRE_WEIGHT = 2
 KNOWN_TAG_MIN_SHARE = 0.25
 # Result object property: `source_signature` as of the last reconciliation.
 SOURCE_SIGNATURE_PROP = "retop_source_signature"
+# Result object property: `result_signature` as of the last reconciliation.
+RESULT_SIGNATURE_PROP = "retop_result_signature"
 # Max distance between a CAD corner and the source vertex it is re-attached to,
 # as a share of the model's diagonal.
 SOURCE_ID_REMAP_RATIO = 1e-4
@@ -431,7 +433,9 @@ def _translate_patch_settings(
         save_patch_settings_table(result_obj, moved)
 
 
-def adopt_untracked_faces(source_obj: bpy.types.Object, full: bool = False) -> int:
+def adopt_untracked_faces(
+    source_obj: bpy.types.Object, full: bool = False, split: bool = False
+) -> int:
     """Correct every result face's patch id against the geometry. Return how
     many changed.
 
@@ -442,6 +446,10 @@ def adopt_untracked_faces(source_obj: bpy.types.Object, full: bool = False) -> i
       whole.
     - With `full`, a known id whose faces mostly sit elsewhere is re-read too
       (`KNOWN_TAG_MIN_SHARE`).
+    - With `split`, a face of a known id that has none of its samples on that
+      id is re-read on its own. This finds copies made outside the addon (an
+      applied Mirror or Array modifier, a duplicate) that carry their
+      original's id. A re-tagged face takes no settings record.
 
     A tag is only written on a strict majority.
     Unclaimed faces are never deleted.
@@ -463,7 +471,7 @@ def adopt_untracked_faces(source_obj: bpy.types.Object, full: bool = False) -> i
 
     present = set(tags)
     stale = {t for t in present if not untracked(t) and t not in known}
-    if not full and not stale and not any(untracked(t) for t in present):
+    if not (full or split) and not stale and not any(untracked(t) for t in present):
         return 0  # every face names a patch the source has: nothing to do
 
     face_at = _source_patch_lookup(source_obj, _result_to_source(source_obj, result_obj))
@@ -496,6 +504,23 @@ def adopt_untracked_faces(source_obj: bpy.types.Object, full: bool = False) -> i
             # No majority for the group: decide each face on its own.
             loose.extend(faces)
 
+    if split:
+        moved = set(translations)
+        for index, tag in enumerate(new_tags):
+            if untracked(tag) or tag not in known or tag in moved:
+                continue
+            votes = {}
+            _vote_face(face_at, mesh, mesh.polygons[index], votes)
+            if not votes or votes.get(tag, 0) > 0:
+                continue
+            # Nothing under this face is its patch: a copy.
+            winner = _strict_winner(votes)
+            if winner is not None:
+                new_tags[index] = winner
+            else:
+                new_tags[index] = NO_PATCH
+                loose.append(index)
+
     for index in loose:
         votes = {}
         _vote_face(face_at, mesh, mesh.polygons[index], votes)
@@ -524,6 +549,15 @@ def source_signature(mesh: bpy.types.Mesh) -> str:
     """The source's `patch_data.geometry_fingerprint`, as a string an object
     property can hold."""
     return ":".join(str(v) for v in patch_data.geometry_fingerprint(mesh))
+
+
+def result_signature(mesh: bpy.types.Mesh) -> str:
+    """Face and vertex counts of a result mesh, as a string.
+
+    Cheap. A change the addon did not make (an applied modifier, a duplicate)
+    shows up here.
+    """
+    return f"{len(mesh.polygons)}:{len(mesh.vertices)}"
 
 
 def _world_diagonal(obj: bpy.types.Object) -> float:
@@ -696,7 +730,7 @@ def _forget_unknown_settings(
 
 
 def reconcile_patch_tracking(
-    context: bpy.types.Context, source_obj: bpy.types.Object
+    context: bpy.types.Context, source_obj: bpy.types.Object, force: bool = False
 ) -> tuple[int, int, int]:
     """Bring `<Source>_Retop`'s bookkeeping back in line with the source.
     Return (faces re-read, corners re-attached, composites restored).
@@ -704,22 +738,35 @@ def reconcile_patch_tracking(
     When the source signature is unchanged, only untracked or unknown face ids
     are checked.
     Otherwise every face, corner id, registry key and composite is checked once.
+    When the result's own signature moved, copied faces and corners are re-read
+    too (`split`, `reattach_copied_source_ids`).
+    `force` checks everything.
     Writes mesh attributes and custom properties only.
     """
     result_obj = bpy.data.objects.get(result_object_name_for(source_obj))
     if result_obj is None:
         return 0, 0, 0
     signature = source_signature(source_obj.data)
-    if result_obj.get(SOURCE_SIGNATURE_PROP) == signature:
-        faces, corners, composites = adopt_untracked_faces(source_obj), 0, 0
+    shape = result_signature(result_obj.data)
+    reshaped = force or result_obj.get(RESULT_SIGNATURE_PROP) != shape
+    if result_obj.get(SOURCE_SIGNATURE_PROP) == signature and not force:
+        faces, corners, composites = adopt_untracked_faces(
+            source_obj, split=reshaped), 0, 0
+        if reshaped:
+            corners = reattach_copied_source_ids(context, source_obj, result_obj)
     else:
         composites = reanchor_composites(source_obj, result_obj)
+        # Copies first: two vertices naming one corner would drop its registry keys.
+        copied = (reattach_copied_source_ids(context, source_obj, result_obj)
+                  if reshaped else 0)
         corners = remap_source_ids(context, source_obj, result_obj)
         if corners:
             clear_stray_source_ids(context, source_obj, result_obj)
-        faces = adopt_untracked_faces(source_obj, full=True)
+        corners += copied
+        faces = adopt_untracked_faces(source_obj, full=True, split=reshaped)
         _forget_unknown_settings(source_obj, result_obj)
         result_obj[SOURCE_SIGNATURE_PROP] = signature
+    result_obj[RESULT_SIGNATURE_PROP] = shape
 
     if faces or corners:
         invalidate_boundary_cache()
@@ -816,6 +863,67 @@ def clear_stray_source_ids(
     return cleared
 
 
+def reattach_copied_source_ids(
+    context: bpy.types.Context,
+    source_obj: bpy.types.Object,
+    result_obj: bpy.types.Object,
+) -> int:
+    """Give copied corners the id of the CAD corner they now sit on. Return how
+    many vertices changed.
+
+    A copy made outside the addon carries its original's `retop_source_vid`.
+    `clear_stray_source_ids` drops it first.
+    Each cleared vertex then takes the nearest unclaimed source vertex within
+    `SOURCE_ID_REMAP_RATIO` of the model's diagonal, or stays `NO_SOURCE`.
+    The span registry is not touched.
+    """
+    mesh = result_obj.data
+    attr = mesh.attributes.get(SOURCE_VID_ATTR)
+    src_mesh = source_obj.data
+    source_count = len(src_mesh.vertices)
+    if attr is None or len(mesh.vertices) == 0 or source_count == 0:
+        return 0
+
+    before = [NO_SOURCE] * len(mesh.vertices)
+    attr.data.foreach_get("value", before)
+    cleared = clear_stray_source_ids(context, source_obj, result_obj)
+    if cleared == 0:
+        return 0
+    vids = [NO_SOURCE] * len(mesh.vertices)
+    attr.data.foreach_get("value", vids)
+
+    from mathutils.kdtree import KDTree
+    src_matrix = source_obj.matrix_world
+    tree = KDTree(source_count)
+    for vertex in src_mesh.vertices:
+        tree.insert(src_matrix @ vertex.co, vertex.index)
+    tree.balance()
+
+    state = context.scene.plasticity_retop
+    weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
+    diagonal = _world_diagonal(source_obj)
+    reach = max(min(weld, diagonal * SOURCE_ID_REMAP_RATIO), diagonal * 1e-7, 1e-9)
+
+    claimed = {sid for sid in vids if sid != NO_SOURCE}
+    result_matrix = result_obj.matrix_world
+    attached = 0
+    for index, (old, now) in enumerate(zip(before, vids)):
+        # Only a copy names a real corner. An out-of-range id stays cleared.
+        if not 0 <= old < source_count or now != NO_SOURCE:
+            continue
+        _co, nearest, distance = tree.find(result_matrix @ mesh.vertices[index].co)
+        if nearest is None or distance > reach or nearest in claimed:
+            continue
+        vids[index] = nearest
+        claimed.add(nearest)
+        attached += 1
+
+    if attached:
+        attr.data.foreach_set("value", vids)
+        mesh.update()
+    return cleared
+
+
 def repair_manual_edits(
     context: bpy.types.Context, source_obj: bpy.types.Object
 ) -> tuple[int, int]:
@@ -828,9 +936,10 @@ def repair_manual_edits(
     if result_obj is None:
         return 0, 0
 
-    cleared = clear_stray_source_ids(context, source_obj, result_obj)
-    # Faces the knife or a manual fill left untagged.
-    adopted = adopt_untracked_faces(source_obj)
+    cleared = reattach_copied_source_ids(context, source_obj, result_obj)
+    # Faces the knife or a manual fill left untagged, and duplicated pieces.
+    adopted = adopt_untracked_faces(source_obj, split=True)
+    result_obj[RESULT_SIGNATURE_PROP] = result_signature(result_obj.data)
     # A hand edit can move a patch border: re-derive the creases.
     apply_result_shading(context, result_obj)
     # The cached boundary vertices have moved.
@@ -1631,7 +1740,8 @@ def refresh_result_appearance(context: bpy.types.Context) -> None:
     # A setting, never implied by the session.
     see_through = state.result_see_through
     # A hand-edit draws the mesh being edited in front.
-    tweaking = (state.session_phase == 'TWEAK' and state.tweak_draw_in_front)
+    tweaking = (state.session_phase == 'TWEAK' and state.tweak_apply_setup
+                and state.tweak_draw_in_front)
 
     active_name = ""
     # A hand-edit started in the OBJECT phase names its own source.

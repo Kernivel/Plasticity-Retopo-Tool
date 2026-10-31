@@ -195,13 +195,17 @@ def enter_tweak(context: bpy.types.Context) -> str | None:
     state.tweak_source_object = source.name
     state.tweak_return_phase = state.session_phase
 
-    state.tweak_saved_tool_settings = json.dumps(snapshot_tool_settings(context))
-    apply_tool_settings(context, _wanted_settings(state))
+    # `tweak_apply_setup` off leaves every tool setting alone.
+    if state.tweak_apply_setup:
+        state.tweak_saved_tool_settings = json.dumps(
+            snapshot_tool_settings(context))
+        apply_tool_settings(context, _wanted_settings(state))
 
-    # Draw the retopology in front for the trip. Set on the object directly:
-    # refresh_result_appearance writes mesh data, which Edit Mode would own.
-    if state.tweak_draw_in_front:
-        result.show_in_front = True
+        # Draw the retopology in front for the trip. Set on the object
+        # directly: refresh_result_appearance writes mesh data, which Edit
+        # Mode would own.
+        if state.tweak_draw_in_front:
+            result.show_in_front = True
 
     try:
         bpy.ops.object.mode_set(mode='EDIT')

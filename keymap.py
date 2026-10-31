@@ -8,8 +8,9 @@ the modal, which reads the live items: a 3D View keymap item does not reliably
 beat a mode keymap (`X` is `object.delete` in Object Mode).
 See "Keys" in CLAUDE.md.
 
-Outside the keymap: the digits and Backspace (numeric entry), and the mirror's
-`Alt+X` then `X`/`Y`/`Z` (a key sequence). The click fallback that commits when
+Outside the keymap: the digits and Backspace (numeric entry), and the second
+key of two sequences: the mirror's `Alt+X` then `X`/`Y`/`Z`, and the ring
+axis's `R` then `X`/`Y`/`Z`/`A`. The click fallback that commits when
 nothing is under the cursor stays in the modal.
 """
 import bpy
@@ -33,6 +34,8 @@ ACTIONS: tuple[tuple[str, str, str, str, dict[str, object], list[dict[str, objec
      [_b('WHEELDOWNMOUSE', ctrl=True)]),
     ("span_axis", "U / V direction", SESSION, "retop.toggle_span_axis", {}, [_b('TAB')]),
     ("ngon_mode", "N-gon mode", SESSION, "retop.toggle_ngon", {}, [_b('N')]),
+    # R, then X / Y / Z (a key sequence run by the operator's own modal).
+    ("ring_axis", "Align ring", SESSION, "retop.ring_axis_prompt", {}, [_b('R')]),
     ("match_mode", "Side highlight", SESSION, "retop.toggle_match_mode", {}, [_b('M')]),
     # The corner editor's actions come first: the first action whose poll
     # passes wins. They poll on the editor being open, and the actions below

@@ -48,10 +48,9 @@ class QuadGenerator(Generator):
 
         side0, side1, side2, side3 = sides  # A->B, B->C, C->D, D->A (point lists)
 
-        r_side0 = geometry.resample_polyline_by_arclength(side0, span_u + 1)
-        r_side1 = geometry.resample_polyline_by_arclength(side1, span_v + 1)
-        r_side2 = geometry.resample_polyline_by_arclength(side2, span_u + 1)
-        r_side3 = geometry.resample_polyline_by_arclength(side3, span_v + 1)
+        # A matched side lends its spacing across.
+        r_side0, r_side2 = _opposite_pair(side0, side2, span_u + 1)
+        r_side1, r_side3 = _opposite_pair(side1, side3, span_v + 1)
 
         grid = geometry.coons_patch_grid(r_side0, r_side1, r_side2, r_side3, span_u, span_v)
 
@@ -93,3 +92,11 @@ class QuadGenerator(Generator):
         ]
 
         return GenerationResult(verts, faces, uvs, corner_local_indices, boundary_local_indices)
+
+
+def _opposite_pair(
+    side: list[mathutils.Vector], opposite: list[mathutils.Vector], count: int
+) -> tuple[list[mathutils.Vector], list[mathutils.Vector]]:
+    """Resample two opposite sides; `opposite` walks the other way."""
+    first, second = geometry.resample_opposite_pair(side, list(reversed(opposite)), count)
+    return first, list(reversed(second))

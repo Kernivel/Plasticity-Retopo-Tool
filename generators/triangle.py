@@ -63,8 +63,10 @@ class TriangleGenerator(Generator):
         side_ab, side_bc, side_ca = sides
 
         r_ab = geometry.resample_polyline_by_arclength(side_ab, span + 1)
-        r_bc = geometry.resample_polyline_by_arclength(side_bc, span + 1)
-        r_ca = geometry.resample_polyline_by_arclength(side_ca, span + 1)
+        # B->C and A->C face each other across the fan.
+        r_bc, r_ac = geometry.resample_opposite_pair(
+            side_bc, list(reversed(side_ca)), span + 1)
+        r_ca = list(reversed(r_ac))
 
         grid = geometry.fan_collapsed_grid(r_ab, r_bc, r_ca)
 

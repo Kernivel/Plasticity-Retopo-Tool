@@ -296,6 +296,11 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   patch). It does nothing without a BVH. It only touches cells below
   `RELAX_QUALITY_TARGET` (0.5), which keeps it cheap enough for every hover.
   `tests/test_relax.py`.
+- **A matched side lends its spacing across.**
+  `geometry.resample_opposite_pair` keeps a side already at its count; the
+  opposite one copies its arc-length shares, so rungs run straight.
+  `coons_patch_grid` takes its parameters from the sides' shares
+  (`_grid_params`). Quad, Wedge and Triangle. `tests/test_parallel_rungs.py`.
 - **N-Side is one Coons sub-patch per side** around a centre, with spokes to
   each side's midpoint. Sides do not share one span: side `i` carries
   `s[i-1] + s[i+1]`. `nside.spoke_allocation` applies wanted counts in
@@ -317,6 +322,17 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   free loop is sampled from (circular mean of offsets). Only on a cornerless,
   unmatched rim. A phased rim's corner id becomes `ring.NO_CORNER` in place,
   and the rim is reprojected. `tests/test_ring_straightness.py`.
+- **A cornerless lead rim starts on a local axis plane**
+  (`ring.axis_phase`, `span_settings["align_axis"]` from `state.ring_axis`:
+  `OFF`, `AUTO`, `X`, `Y`, `Z`). The plane holds the loop centre, its normal
+  and one in-plane axis; `AUTO` takes the one whose plane passes nearest the
+  object origin, where a mirror sits. Its corner id becomes `ring.NO_CORNER`.
+  The rim is not reprojected. Never on a locked or pinned rim.
+- **The alignment always reports.** `result.axis_alignment` is
+  (axis, reason, guide); `operators._report_ring_axis` writes
+  `state.ring_axis_note` / `ring_axis_ok` and `overlay.ring_axis_guide` (a
+  line in the axis colour). `R` then `X`/`Y`/`Z`/`A` is
+  `RETOP_OT_ring_axis_prompt`, its own modal like the mirror's.
 - **A matched rim leads the band.** `span_settings["locked_loops"]` (from
   `sidematch.applied_loops()`) names it; `around` comes from its point count
   and the free loop is phased onto it. Corners of the free loop are looked up
@@ -329,7 +345,9 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   goes through `sidematch.span_base`.
 - **A multi-side ring rim pins matched sides.** `sidematch.applied_side_counts`
   feeds `ring.allocate_segments(pinned=...)`; a pin set that cannot fit is
-  dropped whole. `tests/test_ring_multiside_match.py`.
+  dropped whole. With every side pinned, the pins must make the total exactly,
+  or both rims would come out with different counts.
+  `tests/test_ring_multiside_match.py`, `tests/test_ring_degenerate.py`.
 - **N-gon mode**: one face following the boundary, for flat faces only
   (`operators.ngon_blocker`, `patch_is_planar`, `ngon_planar_tolerance`; it
   writes `ngon_available` / `ngon_unavailable_reason`). The boundary is
@@ -379,6 +397,14 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   unclaimed faces are never deleted.
 - **Corner ids are re-attached by position** (`SOURCE_ID_REMAP_RATIO`); a
   registry key naming no result vertex is dropped.
+- **Copies made outside the addon are re-read per face.** An applied modifier
+  or a duplicate copies `PATCH_ID_ATTR` and `retop_source_vid`. The result's
+  counts (`result_signature`, `RESULT_SIGNATURE_PROP`) say when; then
+  `adopt_untracked_faces(split=True)` re-reads every face with no sample on
+  its own id, and `reattach_copied_source_ids` gives a copied corner the CAD
+  corner it sits on. Per face, never per piece: a merged mirror welds copy and
+  original. A re-read face takes no settings record. `retop.reread_patches`
+  (Output tab) forces it. `tests/test_external_copies.py`.
 - **A composite carries one anchor per surface** (`COMPOSITE_ANCHORS_PROP`).
   It is rewritten only when it comes back with as many surfaces as it had.
   Details survive only when anchors found the surfaces.
@@ -428,8 +454,15 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   `PANEL_EVENTS`, `tests/test_raycast.py`.
 - **The modal cursor is window-wide**: `_update_cursor` drops it outside the
   viewport, before the area check.
+- **An orthographic ray starts just before the meshes**
+  (`operators._ortho_ray_start`). Blender starts it at the far clip, and the
+  look-through step scales with distance, so it would skip a thin surface.
 - **Raycasting looks through obstacles**: the addon's own meshes, hidden
   objects, non-Plasticity meshes. The step past a hit scales with distance.
+- **A generator error never ends the session.** `_generate_safely` turns a
+  `ValueError` into a refused patch with a `state.generator_note`: a hover
+  runs generation, and the modal stops on any exception.
+  `tests/test_ring_degenerate.py`.
 - **Hover hysteresis** keeps the current patch unless a new one is clearly in
   front (`_keeps_current_hover`, `pick_depth_tolerance`).
 - **Session state lives in the scene, the modal does not.**
@@ -716,6 +749,9 @@ its own handler (`overlay.enable_mirror_gizmo`); every exit goes through
 - **Setup**: vertex snapping with `use_snap_self`, auto-merge at
   `tweak_merge_distance`, optional `FACE_NEAREST` (`tweak_snap_surface`). Read
   on entry.
+- **`tweak_apply_setup` off skips the whole setup**: no snapshot, no tool
+  settings, no In Front. Other addons that edit tool settings in Edit Mode
+  then see the user's own values. The repair on return still runs.
 - **Repair on return** (`mesh_build.repair_manual_edits`): faces through
   `adopt_untracked_faces`, stray source ids through `clear_stray_source_ids`
   (out of range, duplicate, or farther than `STRAY_SOURCE_ID_RATIO`).

@@ -98,6 +98,9 @@ class RetopPatchState(bpy.types.PropertyGroup):
     # Why the generator differs from what the shape suggests, or "", e.g. a
     # holed face routed to the n-gon fill.
     generator_note: bpy.props.StringProperty(name="Generator Note", default="")
+    # What the ring's axis alignment did. Empty for other generators.
+    ring_axis_note: bpy.props.StringProperty(name="Ring Axis Note", default="")
+    ring_axis_ok: bpy.props.BoolProperty(name="Ring Axis Applied", default=False)
     # Whether N-gon mode can run on the active patch (it needs a flat face), and
     # why not. Read by the panel and the N key.
     ngon_available: bpy.props.BoolProperty(name="N-gon Available", default=True)
@@ -256,6 +259,19 @@ class RetopPatchState(bpy.types.PropertyGroup):
     reproject: bpy.props.BoolProperty(
         name="Reproject", default=True,
         description="Snap interior grid vertices onto the original CAD surface to follow curvature/fillets",
+        update=_live_update,
+    )
+    ring_axis: bpy.props.EnumProperty(
+        name="Ring Axis", default='AUTO',
+        description="Turn a cornerless ring so a row of its edges lies on a local axis "
+                     "plane. Use an even Around count for a clean mirror",
+        items=[
+            ('OFF', "Off", "Keep the rim's own start"),
+            ('AUTO', "Auto", "The axis plane nearest the object origin"),
+            ('X', "X", "Edges along the local X axis"),
+            ('Y', "Y", "Edges along the local Y axis"),
+            ('Z', "Z", "Edges along the local Z axis"),
+        ],
         update=_live_update,
     )
     relax_iterations: bpy.props.IntProperty(
@@ -529,6 +545,13 @@ class RetopPatchState(bpy.types.PropertyGroup):
     #
     # The settings the Edit Mode round trip is set up with, and what it needs to
     # undo the setup.
+    tweak_apply_setup: bpy.props.BoolProperty(
+        name="Set Up Edit Mode", default=True,
+        update=_appearance_update,
+        description="Change snapping, Auto Merge and In Front when hand-editing. Off: Edit Mode "
+                     "opens with your own tool settings untouched, for when another addon "
+                     "changes them too",
+    )
     tweak_merge_distance: bpy.props.FloatProperty(
         name="Auto-Merge Distance", default=1e-3, min=0.0, soft_max=100.0, precision=4,
         description="Threshold (in the Length Unit above) for Blender's Auto Merge while "

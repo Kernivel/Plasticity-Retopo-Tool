@@ -56,6 +56,88 @@ def resample_polyline_by_arclength(
     return result
 
 
+def arclength_fractions(points: list[mathutils.Vector]) -> list[float] | None:
+    """Each point's share of the polyline's length, 0 to 1.
+
+    None for a polyline of zero length.
+    """
+    lengths = [0.0]
+    for a, b in zip(points, points[1:]):
+        lengths.append(lengths[-1] + (b - a).length)
+    total = lengths[-1]
+    if total < 1e-12:
+        return None
+    return [length / total for length in lengths]
+
+
+def resample_polyline_at(
+    points: list[mathutils.Vector], fractions: list[float]
+) -> list[mathutils.Vector]:
+    """Place one point per fraction of the polyline's arc length.
+
+    The first and last points are kept exactly.
+    """
+    shares = arclength_fractions(points)
+    if shares is None:
+        return [points[0].copy() for _ in fractions]
+    result = []
+    seg_i = 0
+    for k, target in enumerate(fractions):
+        if k == 0:
+            result.append(points[0].copy())
+            continue
+        if k == len(fractions) - 1:
+            result.append(points[-1].copy())
+            continue
+        while seg_i < len(points) - 2 and shares[seg_i + 1] < target:
+            seg_i += 1
+        span = shares[seg_i + 1] - shares[seg_i]
+        t = 0.0 if span < 1e-12 else (target - shares[seg_i]) / span
+        result.append(points[seg_i].lerp(points[seg_i + 1], min(max(t, 0.0), 1.0)))
+    return result
+
+
+def resample_opposite_pair(
+    side_a: list[mathutils.Vector], side_b: list[mathutils.Vector], count: int
+) -> tuple[list[mathutils.Vector], list[mathutils.Vector]]:
+    """Resample two opposite sides, both walked in the same direction.
+
+    A side that already has `count` points is kept as is.
+    When only one is kept, the other copies its spacing.
+    The rungs between them then run parallel.
+    """
+    kept_a = len(side_a) == count
+    kept_b = len(side_b) == count
+    if kept_a == kept_b:
+        return (resample_polyline_by_arclength(side_a, count),
+                resample_polyline_by_arclength(side_b, count))
+    kept, free = (side_a, side_b) if kept_a else (side_b, side_a)
+    fractions = arclength_fractions(kept)
+    if fractions is None:
+        followed = resample_polyline_by_arclength(free, count)
+    else:
+        followed = resample_polyline_at(free, fractions)
+    if kept_a:
+        return list(side_a), followed
+    return followed, list(side_b)
+
+
+def _grid_params(
+    side_one: list[mathutils.Vector], side_two: list[mathutils.Vector], spans: int
+) -> list[float]:
+    """Grid parameters along one direction, from two opposite sides.
+
+    Averages both sides' arc-length shares.
+    A zero-length side is left out.
+    Even steps when both are zero length.
+    """
+    shares = [f for f in (arclength_fractions(side_one), arclength_fractions(side_two))
+              if f is not None]
+    if not shares:
+        return [i / spans for i in range(spans + 1)]
+    return [sum(f[i] for f in shares) / len(shares) for i in range(spans + 1)]
+
+
 def coons_patch_grid(
     side_bottom: list[mathutils.Vector],
     side_right: list[mathutils.Vector],
@@ -90,12 +172,16 @@ def coons_patch_grid(
     p01 = c1[0]
     p11 = c1[-1]
 
+    # Grid parameters follow the sides' spacing.
+    u_params = _grid_params(c0, c1, span_u)
+    v_params = _grid_params(d0, d1, span_v)
+
     grid = [[None] * nu for _ in range(nv)]
 
     for vi in range(nv):
-        v = vi / span_v
+        v = v_params[vi]
         for ui in range(nu):
-            u = ui / span_u
+            u = u_params[ui]
 
             ruled_u = c0[ui].lerp(c1[ui], v)
             ruled_v = d0[vi].lerp(d1[vi], u)
