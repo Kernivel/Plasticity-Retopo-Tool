@@ -361,6 +361,7 @@ class _StubLayout:
 ui = pr.ui
 panel_state = bpy.context.scene.plasticity_retop
 panel_state.debug_patch_ids = True
+panel_state.show_patch_data = True
 for scope in ('HOVER', 'SELECTED', 'ALL'):
     panel_state.debug_patch_scope = scope
     for hover in (None, (hover_obj.name, 202), (hover_obj.name, 9999),

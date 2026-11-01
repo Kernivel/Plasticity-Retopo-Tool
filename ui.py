@@ -18,6 +18,11 @@ from . import version
 if TYPE_CHECKING:
     from . import state as state_mod
 
+# A square icon reads as a checkbox.
+NGON_ICON = 'MESH_CIRCLE'
+# Width of a colour swatch, in UI units.
+SWATCH_UNITS = 1.6
+
 
 def _section(
     layout: bpy.types.UILayout,
@@ -111,9 +116,6 @@ def _draw_session(
                 done = state.committed_patch_count
                 box.label(text=f"→ {result.name}: {len(result.data.polygons)} faces, "
                                f"{done} patch(es)", icon='OUTLINER_OB_MESH')
-                if done:
-                    box.label(text="Click a done patch to re-edit it", icon='FILE_REFRESH')
-        box.label(text=f"{keymap.describe('back')}: leave this object")
     else:
         box.label(text="Adjust & commit", icon='TOOL_SETTINGS')
         box.label(text=f"In: {state.session_object_name}")
@@ -312,11 +314,10 @@ def _draw_active_patch(
     # N-gon is a mode, so it gets its own toggle.
     mode_row = box.row(align=True)
     mode_row.enabled = state.ngon_available or state.ngon_mode
-    mode_row.prop(state, "ngon_mode", text=f"N-gon ({keymap.describe('ngon_mode')})",
-                  toggle=True, icon='MESH_PLANE')
-    if not state.ngon_available:
-        note = box.column(align=True)
-        note.label(text=f"N-gon unavailable: {state.ngon_unavailable_reason}", icon='INFO')
+    # Greyed out, the button says why.
+    ngon_text = (f"N-gon ({keymap.describe('ngon_mode')})" if state.ngon_available
+                 else f"N-gon: {state.ngon_unavailable_reason}")
+    mode_row.prop(state, "ngon_mode", text=ngon_text, toggle=True, icon=NGON_ICON)
 
     if state.ngon_mode and state.ngon_available:
         # Only `ngon_angle`, the n-gon's resolution. Display settings stay in
@@ -444,13 +445,6 @@ def _released_sides(state: "state_mod.RetopPatchState") -> list[int]:
                   if kind == sidematch.PIN_EXCLUDED)
 
 
-def _draw_matching_settings(
-    body: bpy.types.UILayout, state: "state_mod.RetopPatchState"
-) -> None:
-    body.prop(state, "auto_match_neighbours")
-    body.prop(state, "match_margin")
-
-
 def _draw_tweak_settings(
     body: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
@@ -467,7 +461,7 @@ def _draw_tweak_settings(
     options.prop(state, "tweak_auto_merge")
     options.prop(state, "tweak_merge_distance")
     options.prop(state, "tweak_snap_surface")
-    # Not part of the tool-settings snapshot: takes effect at once.
+    # Not in the snapshot: applies at once.
     options.separator()
     options.prop(state, "tweak_draw_in_front")
 
@@ -480,7 +474,14 @@ def _draw_tab_patch(
     if body:
         _draw_patch_settings(body.column(), state)
 
-    body = _section(layout, state, "show_ngon_settings", "N-gon Mode", icon='MESH_PLANE')
+    body = _section(layout, state, "show_matching_settings",
+                    "Neighbour Matching", icon='SNAP_EDGE')
+    if body:
+        col = body.column()
+        col.prop(state, "auto_match_neighbours")
+        col.prop(state, "match_margin")
+
+    body = _section(layout, state, "show_ngon_settings", "N-gon Mode", icon=NGON_ICON)
     if body:
         _draw_ngon_settings(body.column(), state)
 
@@ -491,14 +492,13 @@ def _draw_patch_settings(
     body.label(text="Starting Resolution")
     body.row(align=True).prop(state, "resolution", expand=True)
     body.separator()
-    body.label(text="Corner Detection")
+    body.label(text="Corners")
     # The corner method is a developer setting: the defaults are the measured
     # best. See "Corners come from two tests" in CLAUDE.md.
     if prefs.developer_mode():
         col = body.column(align=True)
         col.label(text="Grid generators:")
         col.row(align=True).prop(state, "corner_method_spans", expand=True)
-        col.separator()
         col.label(text="N-gon mode:")
         col.row(align=True).prop(state, "corner_method_ngon", expand=True)
     elif (state.corner_method_spans != 'ANGLE'
@@ -509,81 +509,85 @@ def _draw_patch_settings(
         warn.label(text="Corner detection is not on its defaults", icon='ERROR')
         warn.operator("retop.reset_corner_methods", icon='LOOP_BACK')
     # Always live: every method can fall back to the angle test.
-    body.prop(state, "corner_angle_threshold")
-    body.prop(state, "small_side_tolerance")
+    col = body.column(align=True)
+    col.prop(state, "corner_angle_threshold")
+    col.prop(state, "small_side_tolerance")
     body.prop(state, "boundary_weld_distance")
 
 
 def _draw_ngon_settings(
     body: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
-    body.prop(state, "ngon_mode", text="N-gon by default")
-    body.prop(state, "ngon_angle")
-    body.prop(state, "ngon_planar_tolerance")
-    body.separator()
-    body.prop(state, "ngon_show_verts")
-    sub_dots = body.column()
-    sub_dots.enabled = state.ngon_show_verts
-    sub_dots.prop(state, "ngon_vert_size")
+    body.prop(state, "ngon_mode", text="Start Patches as N-gons")
+    col = body.column(align=True)
+    col.prop(state, "ngon_angle")
+    col.prop(state, "ngon_planar_tolerance")
+    row = body.row(align=True)
+    row.prop(state, "ngon_show_verts", text="Vertex Dots")
+    sub = row.row(align=True)
+    sub.enabled = state.ngon_show_verts
+    sub.prop(state, "ngon_vert_size", text="Size")
 
 
-def _draw_tab_picker(
+def _swatch(
+    layout: bpy.types.UILayout,
+    state: "state_mod.RetopPatchState",
+    prop_name: str,
+    label: str,
+) -> None:
+    """A small colour square with its name."""
+    cell = layout.row(align=True)
+    square = cell.row(align=True)
+    square.ui_units_x = SWATCH_UNITS
+    square.prop(state, prop_name, text="")
+    cell.label(text=label)
+
+
+def _draw_palette(
     layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
-    body = layout.box().column()
-    body.label(text="Picker Settings", icon='RESTRICT_SELECT_OFF')
-    body.separator()
-    body.prop(state, "length_unit")
-    body.separator()
-    body.label(text="Matching", icon='SNAP_EDGE')
-    _draw_matching_settings(body, state)
-    body.separator()
-    body.prop(state, "pick_depth_tolerance")
-    body.prop(state, "pick_max_distance")
-    # Here, with matching: hand-editing is its manual half.
-    _draw_tweak_settings(body, state)
+    """Every colour of the addon, as one palette."""
+    grid = layout.grid_flow(row_major=True, columns=2, even_columns=True,
+                            even_rows=False, align=False)
+    _swatch(grid, state, "preview_color", "Preview")
+    _swatch(grid, state, "result_color", "Result")
+    _swatch(grid, state, "cad_edge_color", "CAD Edges")
+    _swatch(grid, state, "flow_color", "Surface Flow")
+    _swatch(grid, state, "crack_color", "Cracks")
+
+
+def _toggle_with_value(
+    layout: bpy.types.UILayout,
+    state: "state_mod.RetopPatchState",
+    toggle: str,
+    value: str,
+    value_text: str,
+) -> None:
+    """A checkbox and the value it enables, on one row."""
+    split = layout.split(factor=0.5, align=True)
+    split.prop(state, toggle)
+    sub = split.row(align=True)
+    sub.enabled = getattr(state, toggle)
+    sub.prop(state, value, text=value_text, slider=True)
 
 
 def _draw_tab_display(
     layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
-    # Preview and result share one offset, so one section.
     body = _section(layout, state, "show_appearance",
                     "Appearance", icon='SHADING_RENDERED')
     if body:
-        body.prop(state, "result_offset", text="General Offset")
-
-        body.label(text="Preview geometry", icon='SHADING_RENDERED')
-        body.prop(state, "preview_color", text="Color")
-        body.prop(state, "preview_alpha", slider=True, text="Alpha")
-
+        _draw_palette(body, state)
         body.separator()
-        body.label(text="Result geometry", icon='SHADING_SOLID')
-        body.prop(state, "result_color", text="Color")
-        body.prop(state, "result_alpha", slider=True, text="Alpha")
-
-        body.separator()
-        body.prop(state, "result_see_through")
-        body.prop(state, "result_show_wire")
-        # The opacity drives the viewport's own overlay (no per-object setting).
-        sub_wire = body.column()
-        sub_wire.enabled = state.result_show_wire
-        sub_wire.prop(state, "result_wire_opacity", slider=True)
-        body.separator()
-        body.prop(state, "highlight_all_results")
-        sub = body.row()
-        sub.enabled = state.highlight_all_results
-        sub.prop(state, "inactive_result_alpha", slider=True)
+        body.prop(state, "result_offset", text="Surface Offset")
+        col = body.column(align=True)
+        col.prop(state, "result_see_through", text="Draw Retopo In Front")
+        _toggle_with_value(col, state, "result_show_wire",
+                           "result_wire_opacity", "Opacity")
+        _toggle_with_value(col, state, "highlight_all_results",
+                           "inactive_result_alpha", "Alpha")
 
     _draw_cad_display(layout, state)
-
-    box = layout.box().column()
-    box.label(text="Keybind Overlay", icon='EVENT_A')
-    box.prop(state, "overlay_scale")
-
-    box = layout.box().column()
-    box.label(text=f"Isolate  ( {keymap.describe('local_view')} )", icon='ZOOM_SELECTED')
-    box.prop(state, "local_view_include_retop")
 
 
 def _draw_cad_display(
@@ -591,42 +595,22 @@ def _draw_cad_display(
 ) -> None:
     """The Plasticity structure drawn over the source surface.
 
-    Its own block: it describes the CAD model, not the retopology.
+    Its colours live in the Appearance palette.
     """
     box = _section(layout, state, "show_cad_structure",
                    "Plasticity Structure", icon='MOD_WIREFRAME')
     if box is None:
         return
     box = box.column()
-    box.separator()
 
-    box.prop(state, "show_cad_edges",
-             text=f"CAD Edges ({keymap.describe('cad_edges')})", toggle=False)
-    sub_edges = box.column(align=True)
-    sub_edges.enabled = state.show_cad_edges
-    sub_edges.prop(state, "cad_edge_color", text="")
-    sub_edges.prop(state, "cad_edge_width")
-    sub_edges.prop(state, "show_brep_vertices")
-
-    box.separator()
-    box.prop(state, "show_surface_flow",
-             text=f"Surface Flow ({keymap.describe('surface_flow')})")
-    sub_flow = box.column(align=True)
-    sub_flow.enabled = state.show_surface_flow
-    sub_flow.prop(state, "flow_color", text="")
-    sub_flow.prop(state, "flow_density")
-    box.separator()
-    box.prop(state, "cad_display_xray")
-    box.separator()
-    box.label(text="Show for:")
-    box.row(align=True).prop(state, "cad_display_scope", expand=True)
-
-    # Here, since cracks are drawn on CAD edges.
-    box.separator()
+    _toggle_with_value(box, state, "show_cad_edges", "cad_edge_width", "Width")
+    sub = box.row()
+    sub.enabled = state.show_cad_edges
+    sub.prop(state, "show_brep_vertices")
+    _toggle_with_value(box, state, "show_surface_flow", "flow_density", "Density")
     box.prop(state, "show_cracks")
-    sub_cracks = box.column(align=True)
-    sub_cracks.enabled = state.show_cracks
-    sub_cracks.prop(state, "crack_color", text="")
+    box.prop(state, "cad_display_xray")
+    box.row(align=True).prop(state, "cad_display_scope", expand=True)
 
 
 def _draw_mirror(
@@ -640,28 +624,22 @@ def _draw_mirror(
     session or the selection resolves to.
     """
     body = layout.box().column()
-    body.label(text="Mirror", icon='MOD_MIRROR')
-    body.separator()
+    body.label(text=f"Mirror ({keymap.describe('mirror')})", icon='MOD_MIRROR')
 
-    source, result = mesh_build.mirror_target(context)
+    _source, result = mesh_build.mirror_target(context)
     if result is None:
         body.label(text="Nothing committed to mirror yet", icon='INFO')
-        if source is not None:
-            body.label(text=f"Would apply to: {source.name}")
         return
 
-    body.label(text=f"On: {result.name}")
     axes = mesh_build.mirror_axes(result)
     row = body.row(align=True)
     for axis, enabled in zip(mesh_build.MIRROR_AXES, axes):
         # Operator buttons show state by being pressed.
         row.operator("retop.mirror_axis", text=axis, depress=enabled).axis = axis
-    body.label(text=f"{keymap.describe('mirror')}, then X / Y / Z", icon='EVENT_A')
 
     if not any(axes):
         return
 
-    body.separator()
     body.prop(state, "mirror_clip")
     body.prop(state, "mirror_merge_distance")
     body.operator("retop.apply_mirror", text="Apply Mirror", icon='CHECKMARK')
@@ -675,35 +653,48 @@ def _draw_tab_output(
     _draw_mirror(layout, context, state)
 
     body = layout.box().column()
-    body.label(text="Shading", icon='SHADING_SOLID')
-    body.separator()
+    body.label(text="Result Mesh", icon='OUTLINER_OB_MESH')
     body.prop(state, "result_shade_smooth")
-    sub_sharp = body.column()
+    sub_sharp = body.column(align=True)
     sub_sharp.enabled = state.result_shade_smooth
     sub_sharp.prop(state, "sharp_edge_angle")
-    sub_sharp.label(text="Sharp edges you set by hand are kept", icon='INFO')
     sub_sharp.operator("retop.reset_sharp_edges", icon='LOOP_BACK')
-
-    body = layout.box().column()
-    body.label(text="Patch Tracking", icon='FILE_REFRESH')
-    body.separator()
-    body.label(text="After an applied modifier or a duplicate", icon='INFO')
+    body.prop(state, "mirror_source_collections")
     body.operator("retop.reread_patches", icon='FILE_REFRESH')
 
+
+def _draw_tab_settings(
+    layout: bpy.types.UILayout,
+    state: "state_mod.RetopPatchState",
+    obj: bpy.types.Object | None,
+) -> None:
+    """Keybinds, picking and the addon itself."""
     body = layout.box().column()
-    body.label(text="Collections", icon='OUTLINER_COLLECTION')
-    body.separator()
-    body.prop(state, "mirror_source_collections")
+    body.label(text="Keybinds", icon='EVENT_A')
+    body.operator("retop.open_keymap_prefs", text="Edit Keybinds…",
+                  icon='PREFERENCES')
+    body.prop(state, "overlay_scale", text="Hint Size")
+    body.prop(state, "local_view_include_retop",
+              text=f"Keep Retopo in Isolate ({keymap.describe('local_view')})")
 
+    body = _section(layout, state, "show_picking", "Picking",
+                    icon='RESTRICT_SELECT_OFF')
+    if body:
+        col = body.column(align=True)
+        col.label(text="Change only if hovering misbehaves.", icon='INFO')
+        col.label(text="0 = automatic.")
+        col = body.column(align=True)
+        col.prop(state, "pick_depth_tolerance")
+        col.prop(state, "pick_max_distance")
 
-def _draw_tab_keys(layout: bpy.types.UILayout) -> None:
-    """A button opening the keybinds on the addon's preferences page."""
-    box = layout.box().column(align=True)
-    box.label(text="Keybinds", icon='EVENT_A')
-    box.separator()
-    box.operator("retop.open_keymap_prefs", text="Edit Keybinds…",
-                 icon='PREFERENCES')
-    box.label(text="Also: Preferences > Keymap > Add-ons")
+    body = layout.box().column()
+    body.label(text=f"Version {version.ADDON_VERSION} · build {version.BUILD_ID}",
+               icon='INFO')
+    # Never Blender's Reload Scripts: it half-fails.
+    if prefs.developer_mode():
+        body.operator("retop.reload_addon", text="Reload Addon Only",
+                      icon='FILE_REFRESH')
+        _draw_patch_debug(layout, state, obj)
 
 
 def _draw_patch_debug(
@@ -716,9 +707,10 @@ def _draw_patch_debug(
     Behind Developer Mode. The integrity warning is drawn for everyone, with
     the other warnings.
     """
-    body = layout.box().column()
-    body.label(text="Patch Data", icon='MESH_DATA')
-    body.separator()
+    body = _section(layout, state, "show_patch_data", "Patch Data", icon='MESH_DATA')
+    if body is None:
+        return
+    body = body.column()
 
     if obj is None or obj.type != 'MESH' or not obj.data.get("face_ids"):
         body.label(text="Select a Plasticity mesh", icon='INFO')
@@ -813,26 +805,6 @@ def _draw_patch_debug_selected(
         table.label(text=f"...and {len(selected) - 8} more")
 
 
-def _draw_tab_system(
-    layout: bpy.types.UILayout,
-    state: "state_mod.RetopPatchState",
-    obj: bpy.types.Object | None,
-) -> None:
-    body = layout.box().column()
-    body.label(text="System", icon='PREFERENCES')
-    body.separator()
-    body.label(text=f"Version {version.ADDON_VERSION}")
-    body.label(text=f"Build {version.BUILD_ID}")
-    body.separator()
-    # The reload button only in Developer Mode. Never offer Blender's global
-    # Reload Scripts beside it: it can silently half-fail.
-    if not prefs.developer_mode():
-        body.label(text="Reload button: Preferences > Add-ons > Developer Mode")
-        return
-    body.operator("retop.reload_addon", text="Reload Addon Only", icon='FILE_REFRESH')
-    _draw_patch_debug(layout, state, obj)
-
-
 def _draw_tab_bridge(
     layout: bpy.types.UILayout,
     context: bpy.types.Context,
@@ -889,13 +861,14 @@ class VIEW3D_PT_retop(bpy.types.Panel):
         state = context.scene.plasticity_retop
         obj = context.active_object
 
-        # Version on every tab: it shows whether a deploy or reload took.
-        layout.label(text=f"v{version.ADDON_VERSION}  ·  build {version.BUILD_ID}",
-                     icon='EXPERIMENTAL')
+        # Developer Mode: shows whether a deploy took.
+        developer = prefs.developer_mode()
+        if developer:
+            layout.label(text=f"v{version.ADDON_VERSION}  ·  build {version.BUILD_ID}",
+                         icon='EXPERIMENTAL')
 
-        # Warn when the code in memory is older than the code on disk.
-        # Developer Mode only: an installed zip cannot be stale.
-        stale = version.stale_load() if prefs.developer_mode() else None
+        # An installed zip cannot be stale.
+        stale = version.stale_load() if developer else None
         if stale:
             warn = layout.box().column(align=True)
             warn.alert = True
@@ -920,20 +893,17 @@ class VIEW3D_PT_retop(bpy.types.Panel):
         row.prop(state, "ui_tab", expand=True, icon_only=True)
 
         tab = state.ui_tab
-        if tab == 'PATCH':
-            _draw_tab_patch(layout, state)
-        elif tab == 'PICKER':
-            _draw_tab_picker(layout, state)
-        elif tab == 'DISPLAY':
+        if tab == 'DISPLAY':
             _draw_tab_display(layout, state)
         elif tab == 'OUTPUT':
             _draw_tab_output(layout, context, state)
-        elif tab == 'KEYS':
-            _draw_tab_keys(layout)
-        elif tab == 'SYSTEM':
-            _draw_tab_system(layout, state, obj)
         elif tab == 'BRIDGE':
             _draw_tab_bridge(layout, context)
+        elif tab == 'SETTINGS':
+            _draw_tab_settings(layout, state, obj)
+        else:
+            # Also an unknown value from an old file.
+            _draw_tab_patch(layout, state)
 
 
 CLASSES = (VIEW3D_PT_retop,)

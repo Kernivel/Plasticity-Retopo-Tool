@@ -666,7 +666,7 @@ def remap_source_ids(
     tree.balance()
 
     state = context.scene.plasticity_retop
-    weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     diagonal = _world_diagonal(source_obj)
     reach = max(min(weld, diagonal * SOURCE_ID_REMAP_RATIO), diagonal * 1e-7, 1e-9)
 
@@ -828,7 +828,7 @@ def clear_stray_source_ids(
     result_matrix = result_obj.matrix_world
 
     state = context.scene.plasticity_retop
-    weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     limit = max(weld, bbox_diagonal(source_obj) * STRAY_SOURCE_ID_RATIO, 1e-6)
 
     # (1) and (2), collecting distances for (3) as we go.
@@ -900,7 +900,7 @@ def reattach_copied_source_ids(
     tree.balance()
 
     state = context.scene.plasticity_retop
-    weld = state_mod.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     diagonal = _world_diagonal(source_obj)
     reach = max(min(weld, diagonal * SOURCE_ID_REMAP_RATIO), diagonal * 1e-7, 1e-9)
 
@@ -1445,7 +1445,7 @@ def apply_mirror_settings(context: bpy.types.Context) -> None:
     Called from property callbacks: never creates a mirror.
     """
     state = context.scene.plasticity_retop
-    merge = state_mod.to_blender_units(state, state.mirror_merge_distance)
+    merge = state.mirror_merge_distance
     for result_obj in iter_result_objects(context):
         mod = result_obj.modifiers.get(MIRROR_MODIFIER_NAME)
         if mod is None:
@@ -1482,7 +1482,7 @@ def set_mirror_axes(
     # The source object's origin and axes are the plane, not the result's.
     mod.mirror_object = source_obj
     mod.use_axis = axes
-    merge = state_mod.to_blender_units(state, state.mirror_merge_distance)
+    merge = state.mirror_merge_distance
     mod.use_clip = state.mirror_clip
     mod.use_mirror_merge = merge > 0.0
     mod.merge_threshold = max(merge, 1e-6)
@@ -1564,8 +1564,8 @@ def refresh_preview_appearance(context: bpy.types.Context) -> None:
     picking = surface_pick_open(state)
     mat = _existing_material(PREVIEW_MATERIAL_NAME)
     if mat is not None:
-        _apply_material_appearance(mat, tuple(state.preview_color), state.preview_alpha)
-    obj.color = (*state.preview_color, state.preview_alpha)
+        _apply_material_appearance(mat, tuple(state.preview_color[:3]), state.preview_color[3])
+    obj.color = tuple(state.preview_color)
     _apply_offset_modifier(obj, preview_lift(context))
     # Follows `result_see_through`, like the result.
     obj.show_in_front = state.result_see_through and not picking
@@ -1600,7 +1600,7 @@ def ensure_result_object(
     result_obj.matrix_world = mathutils.Matrix.Identity(4)
     mesh.materials.append(_create_material(RESULT_MATERIAL_NAME))
     # The emphasized look is only on while a session is open on this object.
-    _resting_result_appearance(result_obj, tuple(context.scene.plasticity_retop.result_color))
+    _resting_result_appearance(result_obj, tuple(context.scene.plasticity_retop.result_color[:3]))
     _apply_result_offset(context, result_obj)
     place_result_object(context, result_obj, source_obj)
     return result_obj
@@ -1634,7 +1634,7 @@ def result_lift(
     The preview is lifted by the same measure (`preview_lift`).
     """
     state = context.scene.plasticity_retop
-    offset = state_mod.to_blender_units(state, state.result_offset)
+    offset = state.result_offset
     if offset <= 0.0:
         offset = _auto_offset_for(source_obj)
     return offset
@@ -1736,7 +1736,7 @@ def refresh_result_appearance(context: bpy.types.Context) -> None:
     Called on every session transition and from property callbacks.
     """
     state = context.scene.plasticity_retop
-    color = tuple(state.result_color)
+    color = tuple(state.result_color[:3])
     # A setting, never implied by the session.
     see_through = state.result_see_through
     # A hand-edit draws the mesh being edited in front.
@@ -1758,7 +1758,7 @@ def refresh_result_appearance(context: bpy.types.Context) -> None:
         _apply_result_offset(context, result_obj)
 
         if result_obj.name == active_name:
-            _apply_result_look(result_obj, color, state.result_alpha,
+            _apply_result_look(result_obj, color, state.result_color[3],
                                RESULT_MATERIAL_NAME,
                                in_front=see_through or tweaking, wire=wire)
         elif state.session_active and state.highlight_all_results:
@@ -1973,7 +1973,7 @@ def commit_preview_to_result(
     # unscoped remove_doubles (see the module docstring).
     boundary_verts = [v for v in bm.verts if v[result_boundary_layer] == 1]
     retop_state = context.scene.plasticity_retop
-    weld_distance = state_mod.to_blender_units(retop_state, retop_state.boundary_weld_distance)
+    weld_distance = retop_state.boundary_weld_distance
     if len(boundary_verts) > 1 and weld_distance > 0.0:
         bmesh.ops.remove_doubles(bm, verts=boundary_verts, dist=weld_distance)
 
@@ -2617,7 +2617,7 @@ def side_match_tolerance(
     if reference_length is None:
         reference_length = sum((b - a).length
                                for a, b in zip(side_points, side_points[1:]))
-    strict = max(state_mod.to_blender_units(state, state.boundary_weld_distance),
+    strict = max(state.boundary_weld_distance,
                  reference_length * 1e-3, 1e-9)
     if not margin:
         return strict

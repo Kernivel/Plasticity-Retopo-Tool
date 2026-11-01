@@ -503,6 +503,27 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
 - **In `end_session` / `exit_session_object`, clear state first, then refresh
   appearance.**
 
+## The N-panel (`ui.py`)
+
+- **Tabs run most used first; Settings is last.** `state.ui_tab` keeps its
+  enum numbers, since a file stores them. An unknown value draws Patch.
+  `tests/test_panel.py` draws every tab through a stub that checks property,
+  operator and icon names.
+- **A setting shown in a contextual block is not repeated in a tab.** The
+  hand-edit setup lives in the `TWEAK` session block only.
+- **Colours are one palette** (`ui._draw_palette`), small swatches. Preview and
+  result are RGBA: read the alpha as `[3]`, the colour as `[:3]`.
+- **No square icon beside a label**: it reads as a checkbox. N-gon uses
+  `ui.NGON_ICON`.
+- **The version tops the panel in Developer Mode only.** The Settings tab
+  always shows it.
+- **Distances are `subtype='DISTANCE'`, in Blender units**, shown in the
+  scene's units. `state.DISTANCE_PROPS` lists them. There is no unit setting.
+- **Old files are migrated, never guessed.** `state.migrate_legacy` converts
+  the removed `length_unit`, the separate alphas and the merged tabs. It writes
+  ID properties directly, so no update callback runs. `load_post` and a
+  register timer call it. `tests/test_operators.py`.
+
 ## Session model (`RETOP_OT_session`)
 
 `OBJECT` → click a Plasticity object → `PATCH` → click a surface → `ADJUST` →

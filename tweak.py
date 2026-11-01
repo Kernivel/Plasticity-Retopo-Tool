@@ -55,8 +55,7 @@ def _wanted_settings(
         "use_snap_self": True,
         "use_snap_align_rotation": False,
         "use_mesh_automerge": bool(state.tweak_auto_merge),
-        "double_threshold": state_mod.to_blender_units(
-            state, state.tweak_merge_distance),
+        "double_threshold": state.tweak_merge_distance,
         "mesh_select_mode": (True, False, False),
     }
 

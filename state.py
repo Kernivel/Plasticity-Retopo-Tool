@@ -251,7 +251,8 @@ class RetopPatchState(bpy.types.PropertyGroup):
     )
     small_side_tolerance: bpy.props.FloatProperty(
         name="Small Side Tolerance", default=0.0, min=0.0, precision=4,
-        description="Merge a boundary side shorter than this (in the Length Unit above) into "
+        subtype='DISTANCE',
+        description="Merge a boundary side shorter than this into "
                      "the next one, so a sliver left by the tessellation doesn't cost the patch "
                      "a whole extra side. 0 = never merge",
         update=_live_update,
@@ -289,32 +290,26 @@ class RetopPatchState(bpy.types.PropertyGroup):
         update=_live_update,
     )
 
+    # RGBA: the picker carries the alpha.
     preview_color: bpy.props.FloatVectorProperty(
-        name="Preview Color", subtype='COLOR', size=3, default=(1.0, 0.45, 0.05),
-        min=0.0, max=1.0, description="Albedo of the preview overlay material",
-        update=_appearance_update,
-    )
-    preview_alpha: bpy.props.FloatProperty(
-        name="Preview Alpha", default=0.33, min=0.0, max=1.0,
-        description="Opacity of the preview overlay (Material Preview/Rendered shading; "
-                     "in Solid shading, set the viewport's color mode to 'Object' to see it)",
+        name="Preview Color", subtype='COLOR', size=4, default=(1.0, 0.45, 0.05, 0.33),
+        min=0.0, max=1.0,
+        description="Colour and opacity of the preview. In Solid shading, set the "
+                     "viewport's colour to Object to see it",
         update=_appearance_update,
     )
     result_color: bpy.props.FloatVectorProperty(
-        name="Result Color", subtype='COLOR', size=3, default=(0.15, 0.55, 0.95),
-        min=0.0, max=1.0, description="Albedo of the committed retopology result mesh",
-        update=_result_appearance_update,
-    )
-    result_alpha: bpy.props.FloatProperty(
-        name="Result Alpha", default=1.0, min=0.0, max=1.0,
-        description="Opacity of the committed retopology result mesh (Material Preview/Rendered "
-                     "shading; in Solid shading, set the viewport's color mode to 'Object' to see it)",
+        name="Result Color", subtype='COLOR', size=4, default=(0.15, 0.55, 0.95, 1.0),
+        min=0.0, max=1.0,
+        description="Colour and opacity of the committed retopology. In Solid shading, set "
+                     "the viewport's colour to Object to see it",
         update=_result_appearance_update,
     )
     result_offset: bpy.props.FloatProperty(
         name="Result Offset", default=0.0, min=0.0, soft_max=10.0, precision=4,
+        subtype='DISTANCE',
         description="Lift the committed retopology off the CAD surface along its normals so the two "
-                     "don't z-fight in the viewport (in the Length Unit above). 0 = automatic "
+                     "don't z-fight in the viewport. 0 = automatic "
                      "(0.1%% of the source object's size). Viewport-only: it's a Displace modifier "
                      "with rendering disabled, so the stored geometry stays exactly on the surface",
         update=_result_appearance_update,
@@ -440,19 +435,6 @@ class RetopPatchState(bpy.types.PropertyGroup):
         min=0.0, max=1.0, description="Colour of the surface flow overlay",
     )
 
-    length_unit: bpy.props.EnumProperty(
-        name="Length Unit",
-        items=[
-            ('MM', "Millimeters", "Distances below are in mm", '', 0),
-            ('CM', "Centimeters", "Distances below are in cm", '', 1),
-            ('M', "Meters", "Distances below are in m (Blender's default: 1 unit = 1 m)", '', 2),
-            ('IN', "Inches", "Distances below are in inches", '', 3),
-            ('FT', "Feet", "Distances below are in feet", '', 4),
-        ],
-        default='M',
-        description="Unit the distance settings below are typed in. Blender's own unit is 1 metre, "
-                     "so pick the unit your CAD model is authored in and type real-world values",
-    )
     match_margin: bpy.props.FloatProperty(
         name="Match Margin", default=2.0, min=0.0, max=25.0, subtype='PERCENTAGE',
         description="How far a committed retopology vertex may sit off a side, as a percentage "
@@ -464,21 +446,23 @@ class RetopPatchState(bpy.types.PropertyGroup):
         update=_live_update,
     )
     pick_depth_tolerance: bpy.props.FloatProperty(
-        name="Pick Depth Tolerance", default=0.0, min=0.0, soft_max=100.0, precision=4,
-        description="When the picker finds a different patch than the one currently hovered, two "
-                     "hits closer together than this (in the Length Unit above) count as the same "
-                     "depth and the hover stays put, instead of flip-flopping between overlapping "
-                     "surfaces. 0 = automatic (proportional to view distance)",
+        name="Hover Hold Depth", default=0.0, min=0.0, soft_max=100.0, precision=4,
+        subtype='DISTANCE',
+        description="Keep the hovered surface when another one lies this close in front. "
+                     "Stops the hover flickering between stacked surfaces. "
+                     "0 = automatic, scaled to the view distance",
     )
     pick_max_distance: bpy.props.FloatProperty(
-        name="Pick Max Distance", default=0.0, min=0.0, soft_max=100000.0,
-        description="Ignore anything farther than this (in the Length Unit above) from the "
-                     "viewpoint when picking. 0 = no limit",
+        name="Pick Range", default=0.0, min=0.0, soft_max=100000.0,
+        subtype='DISTANCE',
+        description="Ignore surfaces farther than this from the view. "
+                     "Useful in a large scene. 0 = no limit",
     )
 
     boundary_weld_distance: bpy.props.FloatProperty(
         name="Boundary Weld Distance", default=1e-4, min=0.0, soft_max=100.0, precision=4,
-        description="Merge distance (in the Length Unit above) used to stitch a newly committed "
+        subtype='DISTANCE',
+        description="Merge distance used to stitch a newly committed "
                      "patch's boundary onto an already-committed neighbor's matching boundary. "
                      "Increase if a shared edge with matching spans still shows as a crack instead "
                      "of fully welding",
@@ -554,7 +538,8 @@ class RetopPatchState(bpy.types.PropertyGroup):
     )
     tweak_merge_distance: bpy.props.FloatProperty(
         name="Auto-Merge Distance", default=1e-3, min=0.0, soft_max=100.0, precision=4,
-        description="Threshold (in the Length Unit above) for Blender's Auto Merge while "
+        subtype='DISTANCE',
+        description="Threshold for Blender's Auto Merge while "
                      "hand-editing: a vertex dropped this close to another is merged into it, so "
                      "closing a seam is a drag rather than a drag followed by Merge by Distance. "
                      "Larger than the Boundary Weld Distance on purpose -- that one closes a gap "
@@ -607,6 +592,7 @@ class RetopPatchState(bpy.types.PropertyGroup):
     )
     mirror_merge_distance: bpy.props.FloatProperty(
         name="Mirror Merge Distance", default=1e-3, min=0.0, soft_max=100.0, precision=4,
+        subtype='DISTANCE',
         description="Merge vertices this close to the mirror plane with their own reflection, so "
                      "the seam down the middle closes instead of being two coincident edges. "
                      "0 turns the merge off entirely",
@@ -630,22 +616,18 @@ class RetopPatchState(bpy.types.PropertyGroup):
                      "on its own, hiding the retopology you're building",
     )
 
-    # --- N-panel tabs (HardOps-style icon row) ---
+    # --- N-panel tabs, most used first ---
+    # Numbers stay stable: a saved file stores them.
     ui_tab: bpy.props.EnumProperty(
         name="Settings Tab",
         items=[
-            ('PATCH', "Patch", "Corner detection and boundary welding", 'MOD_MESHDEFORM', 0),
-            ('PICKER', "Picker", "How surfaces are picked in the viewport",
-             'RESTRICT_SELECT_OFF', 1),
-            ('DISPLAY', "Display", "Preview and result appearance, isolate behaviour",
-             'SHADING_RENDERED', 2),
-            ('OUTPUT', "Output", "Shading and collections of the committed mesh",
+            ('PATCH', "Patch", "Resolution, corners, matching and n-gons",
+             'MOD_MESHDEFORM', 0),
+            ('DISPLAY', "Display", "Colours and overlays", 'SHADING_RENDERED', 2),
+            ('OUTPUT', "Output", "Mirror, shading and collections of the result",
              'OUTLINER_COLLECTION', 3),
-            ('KEYS', "Keybinds", "Keyboard and mouse bindings of the session", 'EVENT_A', 4),
-            ('SYSTEM', "System", "Version and addon reloading", 'PREFERENCES', 5),
-            # Last, so the existing tabs keep their position.
-            ('BRIDGE', "Bridge", "The Plasticity bridge's own panel, drawn here",
-             'EVENT_P', 6),
+            ('BRIDGE', "Bridge", "The Plasticity bridge's own panel", 'EVENT_P', 6),
+            ('SETTINGS', "Settings", "Keybinds, picking, version", 'PREFERENCES', 5),
         ],
         default='PATCH',
     )
@@ -697,10 +679,13 @@ class RetopPatchState(bpy.types.PropertyGroup):
 
     # --- collapsible UI sections (sub-sections inside a tab) ---
     show_patch_settings: bpy.props.BoolProperty(name="Patch Settings", default=True)
-    show_ngon_settings: bpy.props.BoolProperty(name="N-gon Mode", default=True)
+    show_matching_settings: bpy.props.BoolProperty(name="Matching", default=False)
+    show_ngon_settings: bpy.props.BoolProperty(name="N-gon Mode", default=False)
     # One section for preview and result: they share one offset.
-    show_appearance: bpy.props.BoolProperty(name="Appearance", default=False)
+    show_appearance: bpy.props.BoolProperty(name="Appearance", default=True)
     show_cad_structure: bpy.props.BoolProperty(name="Plasticity Structure", default=True)
+    show_picking: bpy.props.BoolProperty(name="Picking", default=False)
+    show_patch_data: bpy.props.BoolProperty(name="Patch Data", default=False)
 
 
 # Multipliers for the Resolution preset: powers of two, times 0.75, since the
@@ -730,20 +715,69 @@ def scale_default_spans(
             for key, value in defaults.items()}
 
 
-# Blender's own length unit is 1 metre, so these convert a value typed in the
-# chosen unit into Blender units.
-UNIT_TO_BLENDER: dict[str, float] = {
-    'MM': 0.001,
-    'CM': 0.01,
-    'M': 1.0,
-    'IN': 0.0254,
-    'FT': 0.3048,
-}
+# Settings stored in Blender units, shown in the scene's units.
+DISTANCE_PROPS = (
+    "small_side_tolerance",
+    "result_offset",
+    "pick_depth_tolerance",
+    "pick_max_distance",
+    "boundary_weld_distance",
+    "tweak_merge_distance",
+    "mirror_merge_distance",
+)
+
+# Raw values of the removed `length_unit` enum.
+_LEGACY_UNIT_SCALE: dict[int, float] = {0: 0.001, 1: 0.01, 2: 1.0, 3: 0.0254, 4: 0.3048}
+
+# Colours that gained an alpha, and the old alpha.
+_LEGACY_ALPHA = (
+    ("preview_color", "preview_alpha", 0.33),
+    ("result_color", "result_alpha", 1.0),
+)
 
 
-def to_blender_units(state: RetopPatchState, value: float) -> float:
-    """Convert `value`, typed in state.length_unit, into Blender units."""
-    return value * UNIT_TO_BLENDER.get(state.length_unit, 1.0)
+def migrate_legacy(state: RetopPatchState) -> bool:
+    """Convert settings saved by older versions.
+
+    Writes ID properties directly, so no update callback runs.
+    Returns whether anything changed.
+    """
+    keys = set(state.keys())
+    changed = False
+
+    if "length_unit" in keys:
+        scale = _LEGACY_UNIT_SCALE.get(int(state["length_unit"]), 1.0)
+        if scale != 1.0:
+            for name in DISTANCE_PROPS:
+                state[name] = float(getattr(state, name)) * scale
+        del state["length_unit"]
+        changed = True
+
+    for color_name, alpha_name, default_alpha in _LEGACY_ALPHA:
+        if color_name in keys and len(state[color_name]) == 3:
+            rgb = [float(c) for c in state[color_name]]
+            alpha = float(state[alpha_name]) if alpha_name in keys else default_alpha
+            del state[color_name]
+            state[color_name] = rgb + [alpha]
+            changed = True
+        if alpha_name in keys:
+            del state[alpha_name]
+            changed = True
+
+    # The Picker and Keybinds tabs merged into Settings.
+    if "ui_tab" in keys and int(state["ui_tab"]) in (1, 4):
+        state["ui_tab"] = 5
+        changed = True
+    return changed
+
+
+def migrate_all_scenes() -> None:
+    """Run `migrate_legacy` on every scene. A timer and `load_post` call it."""
+    for scene in getattr(bpy.data, "scenes", ()):
+        state = getattr(scene, "plasticity_retop", None)
+        if state is not None:
+            migrate_legacy(state)
+    return None
 
 
 CLASSES = (RetopPatchState,)
@@ -753,6 +787,9 @@ def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.plasticity_retop = bpy.props.PointerProperty(type=RetopPatchState)
+    # Registration cannot read `bpy.data`: migrate on the next tick.
+    if not bpy.app.timers.is_registered(migrate_all_scenes):
+        bpy.app.timers.register(migrate_all_scenes, first_interval=0.0)
 
 
 # Teardown must survive a partial registration: it may be handed classes that
@@ -765,6 +802,8 @@ def _drop(cls) -> None:
 
 
 def unregister() -> None:
+    if bpy.app.timers.is_registered(migrate_all_scenes):
+        bpy.app.timers.unregister(migrate_all_scenes)
     # The property may never have been attached.
     if hasattr(bpy.types.Scene, "plasticity_retop"):
         del bpy.types.Scene.plasticity_retop

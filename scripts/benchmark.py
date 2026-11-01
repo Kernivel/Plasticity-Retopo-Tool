@@ -355,7 +355,7 @@ def report(obj, records, resolution):
               f"max {100 * max(values) / scale:7.4f}%")
 
     state = bpy.context.scene.plasticity_retop
-    weld = pr.state.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     topology = topology_report(result_obj, weld)
     print("\n  topology")
     print(f"    {topology['verts']} verts, {topology['faces']} faces, "

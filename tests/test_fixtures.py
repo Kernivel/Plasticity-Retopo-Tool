@@ -575,7 +575,7 @@ for name in sorted(EXPECTED):
 
     # --- invariants ---------------------------------------------------
     state = context.scene.plasticity_retop
-    weld = pr.state.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     topology = benchmark.topology_report(result_obj, weld)
     check(f"{name}: nothing is non-manifold",
           topology["non_manifold"] == 0, topology["non_manifold"])

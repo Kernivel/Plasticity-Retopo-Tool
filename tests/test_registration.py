@@ -76,7 +76,7 @@ for name in ("active_face_id", "generator_name", "num_sides", "num_loops",
              "session_active", "session_phase", "session_object_name",
              "editing_committed", "reedit_backup_mesh",
              "corner_method_spans", "corner_method_ngon",
-             "resolution", "length_unit", "boundary_weld_distance"):
+             "resolution", "boundary_weld_distance", "ui_tab"):
     check(f"  state.{name} exists", name in props)
 
 # An Operator's own property goes through the same walk. Read it through

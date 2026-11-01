@@ -1,8 +1,8 @@
 # Keymap
 
 Every key below is a **normal Blender keymap item** on a normal operator. Change
-them in the addon's preferences — the panel's **Keybinds** tab has a button that
-opens the page — or find them under
+them in the addon's preferences. The panel's **Settings** tab has a button that
+opens the page. They are also under
 `Preferences > Keymap > Add-ons > 3D View`.
 
 ## While adjusting a patch

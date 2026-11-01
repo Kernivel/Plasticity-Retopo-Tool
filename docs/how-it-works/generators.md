@@ -42,7 +42,7 @@ as unusable.
     Every other object is identical under all three, and *Both* and *Topology*
     give the same result on **every** object in **both** modes — three values, two
     outcomes, and each mode already ships with the right one. If a `.blend` saved
-    before this was hidden still carries a non-default, the settings tab says so
+    before this was hidden still carries a non-default, the **Patch** tab says so
     and offers a **Reset Corner Detection** button.
 
 ### Too many corners

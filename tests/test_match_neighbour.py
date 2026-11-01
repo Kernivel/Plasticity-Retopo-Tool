@@ -443,7 +443,6 @@ DRIFT = 0.05  # 2.5% of the side's length
 drifted = [V((0.0, DRIFT, 0.0)), V((1.0, DRIFT, 0.0)), V((2.0, DRIFT, 0.0))]
 
 state.boundary_weld_distance = 1e-4
-state.length_unit = 'M'
 
 strict = pr.mesh_build.side_match_tolerance(state, straight)
 check("the strict tolerance is float slack, nothing more", strict < 0.01, strict)

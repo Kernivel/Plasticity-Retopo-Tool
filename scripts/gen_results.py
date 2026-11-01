@@ -69,7 +69,7 @@ def measure(context, obj):
     }
 
     state = context.scene.plasticity_retop
-    weld = pr.state.to_blender_units(state, state.boundary_weld_distance)
+    weld = state.boundary_weld_distance
     row["topo"] = benchmark.topology_report(result, weld)
     row["flipped"] = benchmark.flipped_faces(obj, result)
     row["quality"] = benchmark.quality_report(result)

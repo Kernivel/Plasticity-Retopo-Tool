@@ -618,7 +618,7 @@ pr.mesh_build.ensure_result_object(bpy.context, second_obj)
 state.session_active = True
 state.session_object_name = obj.name
 state.highlight_all_results = True
-state.result_alpha = 1.0
+state.result_color[3] = 1.0
 state.inactive_result_alpha = 0.25
 pr.mesh_build.refresh_result_appearance(bpy.context)
 
@@ -669,14 +669,12 @@ check("result offset displaces along normals from zero",
       off_mod is not None and off_mod.direction == 'NORMAL' and off_mod.mid_level == 0.0,
       f"direction={off_mod.direction if off_mod else 'N/A'}")
 
-state.length_unit = 'MM'
-state.result_offset = 2.0  # 2 mm, explicit
+state.result_offset = 0.002  # 2 mm, in Blender units
 pr.mesh_build.refresh_result_appearance(bpy.context)
 off_mod = active_result.modifiers.get(pr.mesh_build.RESULT_OFFSET_MODIFIER_NAME)
-check("an explicit result offset is converted from the chosen unit",
+check("an explicit result offset is used as is, in Blender units",
       off_mod is not None and abs(off_mod.strength - 0.002) < 1e-9,
       f"strength={off_mod.strength if off_mod else 'N/A'}")
-state.length_unit = 'M'
 state.result_offset = 0.0
 
 # The committed geometry itself must be untouched by the cosmetic offset.
@@ -724,16 +722,33 @@ check("reloading mid-session tears the session down",
       f"active={state.session_active}, running={pr2.operators.session_is_running()}")
 pr = pr2
 
-# --- metric unit conversion ---
-state.length_unit = 'MM'
-check("mm converts to Blender units", abs(pr.state.to_blender_units(state, 1.0) - 0.001) < 1e-12,
-      str(pr.state.to_blender_units(state, 1.0)))
-state.length_unit = 'IN'
-check("inches convert to Blender units", abs(pr.state.to_blender_units(state, 1.0) - 0.0254) < 1e-12,
-      str(pr.state.to_blender_units(state, 1.0)))
-state.length_unit = 'M'
-check("meters are 1:1 with Blender units", abs(pr.state.to_blender_units(state, 1.0) - 1.0) < 1e-12,
-      str(pr.state.to_blender_units(state, 1.0)))
+# --- settings saved by older versions ---
+for name in pr.state.DISTANCE_PROPS:
+    check(f"{name} is shown in scene units",
+          state.bl_rna.properties[name].subtype == 'DISTANCE',
+          state.bl_rna.properties[name].subtype)
+saved_weld = state.boundary_weld_distance
+state.boundary_weld_distance = 2.0
+state["length_unit"] = 0  # millimetres
+state["preview_alpha"] = 0.5
+saved_color = tuple(state.preview_color)
+if "preview_color" in state.keys():
+    del state["preview_color"]
+state["preview_color"] = [0.1, 0.2, 0.3]
+state["ui_tab"] = 4  # the old Keybinds tab
+check("a legacy file is migrated", pr.state.migrate_legacy(state))
+check("a distance typed in mm becomes Blender units",
+      abs(state.boundary_weld_distance - 0.002) < 1e-9, state.boundary_weld_distance)
+check("the unit setting is gone", "length_unit" not in state.keys())
+check("an old colour takes its old alpha",
+      all(abs(a - b) < 1e-6 for a, b in zip(state.preview_color, (0.1, 0.2, 0.3, 0.5))),
+      tuple(state.preview_color))
+check("the old alpha setting is gone", "preview_alpha" not in state.keys())
+check("an old tab opens Settings", state.ui_tab == 'SETTINGS', state.ui_tab)
+check("a migrated file migrates no further", not pr.state.migrate_legacy(state))
+state.boundary_weld_distance = saved_weld
+state.preview_color = saved_color
+state.ui_tab = 'PATCH'
 
 # Boundary vertices shared between A and B should be welded (both patches
 # were built from the same source boundary loop and neither reprojects its

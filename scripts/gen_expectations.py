@@ -61,7 +61,7 @@ def main() -> None:
         if faces:
             interior, _corners = benchmark.deviation_samples(obj, result)
             worst = 100.0 * max(interior, default=0.0) / benchmark.bbox_diagonal(obj)
-            weld = pr.state.to_blender_units(state, state.boundary_weld_distance)
+            weld = state.boundary_weld_distance
             topology = benchmark.topology_report(result, weld)
             dev = repr(ceiling(worst))
             open_edges = topology["open_edges"]

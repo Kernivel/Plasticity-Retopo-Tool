@@ -24,7 +24,8 @@ Pressing <kbd>Tab</kbd> again returns to the addon.
 - **Vertex select mode.**
 - **The result drawn in front** (*Draw In Front While Editing*, on by default),
 
-Settings are read on the way **in**.
+Settings are read on the way **in**. They sit in the panel's session block
+during the trip, and a change takes effect from the next one.
 
 **Your own snapping and auto-merge settings are saved on the way in and put back
 on the way out** — including when the session ends mid-edit, and when a trip is

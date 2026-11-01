@@ -456,8 +456,8 @@ def prepare_for_generation(
     """
     return patchprep.prepare_patch(
         mesh, face_id, state.corner_angle_threshold,
-        # Typed in state.length_unit.
-        state_mod.to_blender_units(state, state.small_side_tolerance),
+        # A distance in Blender units.
+        state.small_side_tolerance,
         state.corner_method_ngon if ngon else state.corner_method_spans,
         # A span generator gets the outer boundary alone.
         keep_holes=ngon)
@@ -879,7 +879,7 @@ def _raycast_patch_ray(
     """
     depsgraph = context.evaluated_depsgraph_get()
     retop_state = context.scene.plasticity_retop
-    max_distance = state_mod.to_blender_units(retop_state, retop_state.pick_max_distance)
+    max_distance = retop_state.pick_max_distance
     origin = ray_origin
     for _attempt in range(64):
         result, location, _normal, index, hit_obj, _matrix = context.scene.ray_cast(
@@ -1988,7 +1988,7 @@ class RETOP_OT_session(bpy.types.Operator):
 
         state = context.scene.plasticity_retop
         if state.pick_depth_tolerance > 0.0:
-            tolerance = state_mod.to_blender_units(state, state.pick_depth_tolerance)
+            tolerance = state.pick_depth_tolerance
         else:
             # Automatic: proportional to view distance.
             tolerance = max(1e-6, new_distance * 2e-3)
@@ -4135,9 +4135,11 @@ def _on_undo_redo(
 def _on_load_post(_path: str = "") -> None:
     """Restart the patch hover modal for a file that had it switched on.
 
+    Also converts settings saved by older versions (`state.migrate_legacy`).
     A modal does not survive a file load, but the property asking for it does.
     """
     overlay.debug_hover = None
+    state_mod.migrate_all_scenes()
     sync_patch_hover()
 
 

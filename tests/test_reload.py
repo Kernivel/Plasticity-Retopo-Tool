@@ -62,7 +62,7 @@ check("and generators.ngon specifically -- the one that was missed",
 state_before = bpy.context.scene.plasticity_retop
 state_before.corner_angle_threshold = 61.5
 state_before.resolution = 'HIGH'
-state_before.result_color = (0.9, 0.2, 0.1)
+state_before.result_color = (0.9, 0.2, 0.1, 1.0)
 
 reloaded = []
 real_reload = importlib.reload

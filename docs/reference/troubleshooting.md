@@ -4,7 +4,7 @@
 
 Include:
 
-- the **version and build string** from the System tab (and whether the red
+- the **version and build string** from the Settings tab (and whether the red
   stale-load line was showing);
 - your **Blender version**;
 - the `.blend`, or the object, if you can share it;
@@ -13,7 +13,7 @@ Include:
 
 ## "I deployed and nothing changed"
 
-**Check the version string in the System tab first, before anything else.**
+**Check the version string in the Settings tab first, before anything else.**
 
 Blender caches Python modules, so a fresh copy on disk is not a fresh copy in
 memory — and a deploy that never ran looks exactly like a feature that does not
