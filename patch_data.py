@@ -14,10 +14,12 @@ Everything is cached per mesh, keyed on a fingerprint of its contents (see
 `analyse`). Never re-parse on a hover.
 """
 import array
+import contextlib
 import json
+import time
 import zlib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -884,16 +886,86 @@ def geometry_fingerprint(mesh: "bpy.types.Mesh") -> "tuple[int, int, int, int, i
     Used by what describes the model itself, which a composite does not change.
     Includes the face ids and groups: Plasticity can rename faces without
     moving a vertex.
+
+    Inside `fast_fingerprints()` a recent CRC of the coordinates is reused
+    (see there). The ids are always read: a Refresh can rename every face
+    without moving a vertex, and nothing reports that.
     """
+    face_ids = mesh.get("face_ids") or ()
+    ids = array.array("q", face_ids)
+    ids.extend(mesh.get("groups") or ())
+    return (len(mesh.vertices), len(mesh.polygons), len(mesh.loops),
+            len(face_ids), _coords_crc(mesh), zlib.crc32(ids.tobytes()))
+
+
+def _coords_crc(mesh: "bpy.types.Mesh") -> int:
+    """CRC of the vertex coordinates. The O(n) part, so the reused one."""
+    if _fast_depth:
+        key = _memo_key(mesh)
+        hit = _fingerprint_memo.get(mesh.name)
+        if (hit is not None and hit[0] == key
+                and time.monotonic() - hit[1] < FINGERPRINT_TTL):
+            return hit[2]
     count = len(mesh.vertices)
     coords = array.array("f", bytes(4 * 3 * count))
     if count:
         mesh.vertices.foreach_get("co", coords)
-    face_ids = mesh.get("face_ids") or ()
-    ids = array.array("q", face_ids)
-    ids.extend(mesh.get("groups") or ())
-    return (count, len(mesh.polygons), len(mesh.loops),
-            len(face_ids), zlib.crc32(coords.tobytes()), zlib.crc32(ids.tobytes()))
+    crc = zlib.crc32(coords.tobytes())
+    if len(_fingerprint_memo) >= _MEMO_LIMIT and mesh.name not in _fingerprint_memo:
+        _fingerprint_memo.pop(next(iter(_fingerprint_memo)))
+    _fingerprint_memo[mesh.name] = (_memo_key(mesh), time.monotonic(), crc)
+    return crc
+
+
+# --- Reusing a fingerprint ---------------------------------------------------
+#
+# The exact fingerprint copies and CRCs every vertex: O(n). Draw handlers,
+# hovers and the session timer ask for it many times a second, which a large
+# model cannot afford. Inside `fast_fingerprints()` the last result is reused
+# while all of these hold:
+#   - same datablock and same vertex, polygon and loop counts;
+#   - no depsgraph update named the mesh since (`touch`): Edit Mode, a bridge
+#     refresh, an operator's write;
+#   - no undo, redo or file load since (`touch_all`);
+#   - younger than FINGERPRINT_TTL, for a write nothing reported.
+# Outside it, every call is exact and refreshes the memo. Only the coordinate
+# CRC is reused: ids, groups and composites are read every time.
+FINGERPRINT_TTL = 1.0  # seconds
+_MEMO_LIMIT = 16
+_fast_depth = 0
+# mesh name -> (memo key, time, coordinate CRC)
+_fingerprint_memo: dict[str, tuple[tuple, float, int]] = {}
+# mesh name -> how many times a depsgraph update named it
+_generations: dict[str, int] = {}
+
+
+def _memo_key(mesh: "bpy.types.Mesh") -> tuple:
+    return (mesh.as_pointer(), _generations.get(mesh.name, 0),
+            len(mesh.vertices), len(mesh.polygons), len(mesh.loops))
+
+
+def touch(mesh_name: str) -> None:
+    """Mark `mesh_name` as changed: its next fingerprint is exact."""
+    _generations[mesh_name] = _generations.get(mesh_name, 0) + 1
+
+
+def touch_all() -> None:
+    """Forget every reused fingerprint. Undo, redo, load."""
+    _fingerprint_memo.clear()
+
+
+@contextlib.contextmanager
+def fast_fingerprints() -> "Iterator[None]":
+    """Let fingerprints be reused, for read-only callers (draw, hover, timer).
+
+    Never around code that writes a mesh.
+    """
+    global _fast_depth
+    _fast_depth += 1
+    try:
+        yield
+    finally:
+        _fast_depth -= 1
 
 
 # mesh name -> (fingerprint, MeshPatches). Keyed by name, never by datablock.
@@ -911,9 +983,11 @@ def invalidate(mesh: "bpy.types.Mesh | None" = None) -> None:
     if mesh is None:
         _cache.clear()
         _surface_cache.clear()
+        _fingerprint_memo.clear()
     else:
         _cache.pop(mesh.name, None)
         _surface_cache.pop(mesh.name, None)
+        _fingerprint_memo.pop(mesh.name, None)
 
 
 def analyse(mesh: "bpy.types.Mesh", weld_epsilon: float = 1e-5) -> MeshPatches:

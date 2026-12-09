@@ -204,6 +204,21 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   coordinates, counts, `face_ids`, `groups` and the composite properties.
   `geometry_fingerprint` is the same without composites. `mesh_build` and
   `cad_display` caches key on the same fingerprints.
+- **Read-only callers reuse a recent fingerprint** inside
+  `patch_data.fast_fingerprints()`: draw handlers, the panel, the pickers,
+  the session timer. Reused while counts match, no depsgraph update named the
+  mesh (`_on_depsgraph_update` → `touch`: Edit Mode, bridge refresh), no
+  undo/redo/load (`touch_all`), and younger than `FINGERPRINT_TTL`. Never
+  around code that writes a mesh; outside it every call is exact. Only the
+  coordinate CRC is reused: ids, groups and composites are always read (a
+  Refresh can rename faces without moving a vertex).
+- **Hover generation stays cheap**: `match_side_to_points` skips pool points
+  outside the side's box (and rivals by `_box_distance`) before walking a
+  polyline; `patchprep.reprojection_bvh` is cached per (mesh, face id).
+  `tests/test_fingerprint_reuse.py`.
+- **Draw handlers move points as numpy arrays** (`overlay._to_world`), never
+  `matrix @ point` per point. Hover properties are written only on change
+  (`operators._set_if_changed`): each write redraws the whole window.
 - **Cached tables are shared and read-only.** `generators.base.resolve_side_points`
   copies every point it takes from `positions`, because
   `resample_polyline_by_arclength` returns its input objects when the count
@@ -322,6 +337,13 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   free loop is sampled from (circular mean of offsets). Only on a cornerless,
   unmatched rim. A phased rim's corner id becomes `ring.NO_CORNER` in place,
   and the rim is reprojected. `tests/test_ring_straightness.py`.
+- **A tube's rows follow its axis.** `ring.tube_axis` is a Hermite curve
+  between the rim centres, leaving along each rim's normal, tangents scaled to
+  the arc. `ring.tube_rows` sweeps each rim's offsets along it (rotation
+  transported per sample), blends them, and reprojects. A blend of the rims
+  alone keeps every row parallel to them. No axis when the centres coincide or
+  a rim does not face the gap (`TUBE_AXIS_MIN_COS`): a flat annulus keeps the
+  blend. `tests/test_ring_tube.py`.
 - **A cornerless lead rim starts on a local axis plane**
   (`ring.axis_phase`, `span_settings["align_axis"]` from `state.ring_axis`:
   `OFF`, `AUTO`, `X`, `Y`, `Z`). The plane holds the loop centre, its normal
@@ -490,9 +512,13 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
 - **`show_in_front` is a setting** (`result_see_through`, `V`). The preview
   follows it too. During `TWEAK` the result draws in front
   (`tweak_draw_in_front`); `enter_tweak` sets the flag directly, and
-  `refresh_result_appearance` respects the phase.
+  `refresh_result_appearance` respects the phase. The Retopology overlay
+  (`tweak_retopology_overlay`) replaces it where
+  `mesh_build.retopology_overlay_supported()`.
 - **Offsets are Displace modifiers, never baked.** One measure,
-  `mesh_build.result_lift`; the preview takes it times `PREVIEW_LIFT_RATIO`
+  `mesh_build.result_lift`, a share of the source's diagonal
+  (`result_offset_factor` × `AUTO_OFFSET_RATIO`), never a distance, so a drag
+  means the same on any model; the preview takes it times `PREVIEW_LIFT_RATIO`
   (`preview_lift`), strictly more so they never z-fight. The preview carries
   `PREVIEW_SOURCE_PROP`.
 - **Result meshes mirror the Inbox hierarchy** under `Retop`
@@ -779,6 +805,11 @@ its own handler (`overlay.enable_mirror_gizmo`); every exit goes through
 - **Tool settings are restored on every exit** (`restore_tool_settings`, from a
   failed `enter_tweak`, `exit_tweak`, `end_session`). The snapshot is JSON on a
   scene property, keys read through `getattr`/`setattr`.
+- **3D view settings ride the same exits.** `apply_view_settings` snapshots
+  each 3D view of the screen by area index (`tweak_saved_view_settings`) and
+  sets the Retopology overlay, its offset (`result_lift`) and backface culling
+  (`tweak_backface_wire`). `restore_tool_settings` calls
+  `restore_view_settings` first. No screen, no snapshot.
 - **Never from `ADJUST`** (`can_tweak`): Edit Mode would discard the re-edit
   restore.
 - **From `OBJECT`**, `_session_source` resolves the selection;

@@ -164,10 +164,20 @@ check("outside a hand-edit the result is occluded like anything else",
       not result.show_in_front)
 
 state.tweak_draw_in_front = True
+state.tweak_retopology_overlay = False
 state.tweak_source_object = obj.name
 state.session_phase = 'TWEAK'
 pr.mesh_build.refresh_result_appearance(bpy.context)
 check("during one it draws over the surface", result.show_in_front)
+
+# The Retopology overlay replaces In Front where Blender has it.
+state.tweak_retopology_overlay = True
+pr.mesh_build.refresh_result_appearance(bpy.context)
+if pr.mesh_build.retopology_overlay_supported():
+    check("the Retopology overlay replaces In Front", not result.show_in_front)
+else:
+    check("without the overlay, In Front stays", result.show_in_front)
+state.tweak_retopology_overlay = False
 
 # A redraw triggered mid-edit by any other setting must agree with the trip
 # rather than undo it, which is what routing it through the same function buys.
@@ -187,6 +197,21 @@ tool_settings.use_snap = True
 pr.operators.end_session(bpy.context)
 check("ending the session restores them too", not tool_settings.use_snap)
 check("and clears the snapshot", state.tweak_saved_tool_settings == "")
+
+# The view snapshot is spent on every exit too, even with no screen.
+state.tweak_saved_view_settings = json.dumps({"0": {"overlay.show_retopology": False}})
+pr.tweak.restore_tool_settings(bpy.context)
+check("the view snapshot is spent with the tool settings",
+      state.tweak_saved_view_settings == "")
+state.tweak_retopology_overlay = True
+state.tweak_backface_wire = True
+wanted = pr.tweak._wanted_view_settings(bpy.context, state, obj)
+check("backface culling is asked for", wanted.get("shading.show_backface_culling") is True,
+      str(wanted))
+if pr.mesh_build.retopology_overlay_supported():
+    check("the overlay offset is the surface offset",
+          abs(wanted.get("overlay.retopology_offset", -1.0)
+              - pr.mesh_build.result_lift(bpy.context, obj)) < 1e-9, str(wanted))
 
 # ---------------------------------------------------------------------------
 # The repair -- what a knife cut actually leaves behind

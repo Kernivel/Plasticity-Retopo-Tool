@@ -56,7 +56,7 @@ colour picker. The Preview and Result swatches carry their own alpha.
 |---|---|---|
 | **Preview** | orange, alpha 0.33 | |
 | **Result** | blue, alpha 1.0 | |
-| **Surface Offset** | 0 | How far the committed result is pushed off the CAD surface. 0 = automatic. The preview takes the same measure times a small margin, so a hovered patch never sits *under* a committed neighbour |
+| **Surface Offset** | 1.00 | How far the result is pushed off the CAD surface, as a share of the model's size. 1 is 0.1% of its diagonal, 0 turns it off. The same value drags the same on any model. The distance it gives is shown beside it. The preview sits a little higher, so a hovered patch never hides under a committed neighbour |
 | **Draw Retopo In Front** | on | <kbd>V</kbd>. Turn it **off** to check the retopology sits on the surface rather than floating off it |
 | **Show Wireframe / Opacity** | on, 0.5 | Scoped to in-session result meshes. Blender has no per-object wireframe opacity, so the opacity applies to every 3D viewport |
 | **Show All Retopo / Alpha** | on, 0.25 | Draw other objects' retopology too, dimmed |

@@ -353,6 +353,117 @@ def loop_centre(points: list[mathutils.Vector]) -> mathutils.Vector:
     return weighted / total
 
 
+# A rim must face along the tube axis.
+TUBE_AXIS_MIN_COS = 0.5
+TUBE_AXIS_SAMPLES = 64
+
+
+def tube_axis(
+    outer: list[mathutils.Vector],
+    inner: list[mathutils.Vector],
+    samples: int = TUBE_AXIS_SAMPLES,
+) -> list[tuple[mathutils.Vector, mathutils.Vector]] | None:
+    """The tube's axis between two rims, as (point, tangent) samples.
+
+    A Hermite curve from rim centre to rim centre, leaving along each rim's
+    normal. Samples are even by arc length.
+    None when the rims do not face each other along the gap.
+    A flat annulus gets None: its rows stay a blend of the rims.
+    """
+    c0, c1 = loop_centre(outer), loop_centre(inner)
+    gap = c1 - c0
+    d = gap.length
+    size = max(max((p - c0).length for p in outer),
+               max((p - c1).length for p in inner))
+    if d <= 1e-3 * size:
+        return None
+    n0, n1 = loop_area_vector(outer), loop_area_vector(inner)
+    if n0.length < 1e-12 or n1.length < 1e-12:
+        return None
+    n0, n1 = n0.normalized(), n1.normalized()
+    axis = gap / d
+    if n0.dot(axis) < 0:
+        n0 = -n0
+    if n1.dot(axis) < 0:
+        n1 = -n1
+    if min(n0.dot(axis), n1.dot(axis)) < TUBE_AXIS_MIN_COS:
+        return None
+
+    # Tangents as long as the arc, not the chord.
+    half = 0.5 * n0.angle(n1, 0.0)
+    reach = d * (half / math.sin(half) if half > 1e-6 else 1.0)
+    t0, t1 = n0 * reach, n1 * reach
+    dense = []
+    for k in range(samples + 1):
+        t = k / samples
+        t2, t3 = t * t, t * t * t
+        point = ((2 * t3 - 3 * t2 + 1) * c0 + (t3 - 2 * t2 + t) * t0
+                 + (-2 * t3 + 3 * t2) * c1 + (t3 - t2) * t1)
+        tangent = ((6 * t2 - 6 * t) * c0 + (3 * t2 - 4 * t + 1) * t0
+                   + (-6 * t2 + 6 * t) * c1 + (3 * t2 - 2 * t) * t1)
+        if tangent.length < 1e-12:
+            return None
+        dense.append((point, tangent.normalized()))
+    return dense
+
+
+def tube_rows(
+    outer: list[mathutils.Vector],
+    inner: list[mathutils.Vector],
+    across: int,
+    bvh: "BVHTree | None",
+) -> list[list[mathutils.Vector]] | None:
+    """`across + 1` rows swept along the tube axis, first and last the rims.
+
+    Each row is perpendicular to the axis, then reprojected.
+    None when `tube_axis` finds no axis.
+    """
+    dense = tube_axis(outer, inner)
+    if dense is None:
+        return None
+    c0, c1 = loop_centre(outer), loop_centre(inner)
+    from_outer = [p - c0 for p in outer]
+    from_inner = [p - c1 for p in inner]
+
+    # Rotation from each rim to every sample.
+    turn_out = [mathutils.Quaternion()]
+    for (_, a), (_, b) in zip(dense, dense[1:]):
+        turn_out.append(a.rotation_difference(b) @ turn_out[-1])
+    turn_in = [mathutils.Quaternion()]
+    for (_, a), (_, b) in zip(reversed(dense), list(reversed(dense))[1:]):
+        turn_in.append(a.rotation_difference(b) @ turn_in[-1])
+    turn_in.reverse()
+
+    lengths = [0.0]
+    for (a, _), (b, _) in zip(dense, dense[1:]):
+        lengths.append(lengths[-1] + (b - a).length)
+    total = lengths[-1]
+
+    rows = [list(outer)]
+    k = 0
+    for r in range(1, across):
+        target = total * r / across
+        while k < len(dense) - 2 and lengths[k + 1] < target:
+            k += 1
+        span = lengths[k + 1] - lengths[k]
+        f = 0.0 if span < 1e-12 else (target - lengths[k]) / span
+        centre = dense[k][0].lerp(dense[k + 1][0], f)
+        q_out = turn_out[k].slerp(turn_out[k + 1], f)
+        q_in = turn_in[k].slerp(turn_in[k + 1], f)
+        w = target / total
+        row = []
+        for a, b in zip(from_outer, from_inner):
+            point = centre + (q_out @ a).lerp(q_in @ b, w)
+            if bvh is not None:
+                hit = bvh.find_nearest(point)
+                if hit and hit[0] is not None:
+                    point = hit[0]
+            row.append(point)
+        rows.append(row)
+    rows.append(list(inner))
+    return rows
+
+
 def axis_phase(
     points: list[mathutils.Vector], wanted: str = 'AUTO'
 ) -> tuple[float | None, str, str]:
@@ -566,6 +677,9 @@ class RingGenerator(Generator):
             outer_position_of, inner_position_of = free_position_of, lead_position_of
             outer_phased, inner_phased = bool(phased), lead_aligned
 
+        # A tube's rows follow its axis.
+        swept = tube_rows(outer, inner, across, bvh)
+
         verts = []
         uvs = []
         for r in range(across + 1):
@@ -579,11 +693,14 @@ class RingGenerator(Generator):
                          or (inner_phased and r == across and bool(phased))
                          or (outer_phased and r == 0 and bool(phased)))
             for i in range(n):
-                point = outer[i].lerp(inner[i], t)
-                if reproject and bvh is not None:
-                    hit = bvh.find_nearest(point)
-                    if hit and hit[0] is not None:
-                        point = hit[0]
+                if swept is not None and 0 < r < across:
+                    point = swept[r][i]
+                else:
+                    point = outer[i].lerp(inner[i], t)
+                    if reproject and bvh is not None:
+                        hit = bvh.find_nearest(point)
+                        if hit and hit[0] is not None:
+                            point = hit[0]
                 verts.append(point)
 
                 angle = 2.0 * math.pi * i / n

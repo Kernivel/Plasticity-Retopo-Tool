@@ -9,12 +9,15 @@ the scene (POST_VIEW).
 Both are read-only. A draw handler must never create a datablock (it would
 crash Ctrl+Z) or walk a mesh: everything is cached elsewhere.
 """
+import functools
 import math
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import blf
 import bpy
 import gpu
+import numpy as np
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 
@@ -34,6 +37,58 @@ if TYPE_CHECKING:
 
 _handle: object | None = None
 _lines_handle: object | None = None
+
+
+def _reads_recent_fingerprints(draw: "Callable[[], None]") -> "Callable[[], None]":
+    """Run a draw handler inside `patch_data.fast_fingerprints()`.
+
+    A draw handler only reads, and runs on every redraw.
+    """
+    @functools.wraps(draw)
+    def wrapped() -> None:
+        with patch_data.fast_fingerprints():
+            draw()
+    return wrapped
+
+
+# --- Points as arrays ---
+#
+# The CAD lines can be tens of thousands of points on a large model. Moving
+# them to world space one `Vector` at a time, every redraw, stalls the
+# viewport. The cached lists are turned into a numpy array once, and every
+# redraw moves the whole array at once.
+_ARRAY_LIMIT = 32
+# id(list) -> (the list itself, its array). The list is kept so its id
+# cannot be reused while cached.
+_arrays: "dict[int, tuple[list, np.ndarray]]" = {}
+
+
+def _as_array(points: "list[mathutils.Vector]", cache: bool = True) -> np.ndarray:
+    """`points` as an (n, 3) float32 array.
+
+    `cache=True` only for a list that is cached and never mutated.
+    """
+    if cache:
+        hit = _arrays.get(id(points))
+        if hit is not None and hit[0] is points and len(points) == len(hit[1]):
+            return hit[1]
+    array = np.array([tuple(point) for point in points], dtype=np.float32).reshape(-1, 3)
+    if cache:
+        if len(_arrays) >= _ARRAY_LIMIT:
+            _arrays.pop(next(iter(_arrays)))
+        _arrays[id(points)] = (points, array)
+    return array
+
+
+def _to_world(
+    points: "list[mathutils.Vector]", matrix: "mathutils.Matrix", cache: bool = True
+) -> np.ndarray:
+    """Local points in world space, as an (n, 3) float32 array."""
+    local = _as_array(points, cache)
+    if not len(local):
+        return local
+    m = np.array(matrix, dtype=np.float32)
+    return local @ m[:3, :3].T + m[:3, 3]
 
 # --- N-gon vertex dots ---
 #
@@ -367,6 +422,7 @@ def _draw_key_background(x: float, y: float, width: float, height: float) -> Non
     _draw_filled_rect(x, y, width, height, KEY_BG_COLOR)
 
 
+@_reads_recent_fingerprints
 def _draw() -> None:
     context = bpy.context
     state = getattr(context.scene, "plasticity_retop", None)
@@ -874,6 +930,7 @@ def _draw_ring_axis_guide(state: "state_mod.RetopPatchState") -> None:
     gpu.state.blend_set('NONE')
 
 
+@_reads_recent_fingerprints
 def _draw_lines() -> None:
     """POST_VIEW: every line drawn in the scene. The dots are in `_draw`.
     """
@@ -993,7 +1050,7 @@ def _draw_copy_source(
     matrix = obj.matrix_world
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE')
-    _draw_line_batch([matrix @ point for point in segments],
+    _draw_line_batch(_to_world(segments, matrix),
                      COPY_SOURCE_COLOR if matches else COPY_SOURCE_REFUSED_COLOR,
                      COPY_SOURCE_WIDTH)
     gpu.state.blend_set('NONE')
@@ -1033,13 +1090,13 @@ def _draw_surface_selection(
     # Depth-tested, and nudged towards the viewer (`_towards_viewer`).
     gpu.state.depth_test_set('LESS_EQUAL')
 
-    def place(points: "list[mathutils.Vector]") -> "list[mathutils.Vector]":
-        return _towards_viewer([matrix @ point for point in points], rv3d)
+    def place(points: "list[mathutils.Vector]", cache: bool = True) -> np.ndarray:
+        return _towards_viewer(_to_world(points, matrix, cache), rv3d)
 
-    # Fills first, outline over them.
+    # Fills first, outline over them. The detail and take lists are built here.
     _draw_tri_batch(place(fill), SURFACE_FILL_COLOR)
-    _draw_tri_batch(place(detail_fill), SURFACE_DETAIL_COLOR)
-    _draw_tri_batch(place(take_fill), take_color)
+    _draw_tri_batch(place(detail_fill, cache=False), SURFACE_DETAIL_COLOR)
+    _draw_tri_batch(place(take_fill, cache=False), take_color)
     _draw_line_batch(place(outline), SURFACE_SELECTED_COLOR, SURFACE_SELECTED_WIDTH)
     gpu.state.blend_set('NONE')
 
@@ -1097,7 +1154,7 @@ def _draw_cracked_borders(
     colour = tuple(getattr(state, "crack_color", (1.0, 0.25, 0.2)))
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE')
-    _draw_line_batch([matrix @ point for point in segments],
+    _draw_line_batch(_to_world(segments, matrix),
                      colour + (CRACK_ALPHA,), CRACK_WIDTH)
     gpu.state.blend_set('NONE')
 
@@ -1123,7 +1180,7 @@ def _cad_display_target(
 
 
 def _draw_line_batch(
-    points: "list[mathutils.Vector]",
+    points: "list[mathutils.Vector] | np.ndarray",
     color: tuple[float, float, float, float],
     width: float,
 ) -> None:
@@ -1143,7 +1200,7 @@ def _draw_line_batch(
 
 
 def _draw_tri_batch(
-    points: "list[mathutils.Vector]",
+    points: "list[mathutils.Vector] | np.ndarray",
     color: tuple[float, float, float, float],
 ) -> None:
     """One TRIS batch for a whole list of triangle corners."""
@@ -1161,20 +1218,20 @@ DEPTH_NUDGE = 0.002
 
 
 def _towards_viewer(
-    points: list["mathutils.Vector"], rv3d: bpy.types.RegionView3D | None
-) -> list["mathutils.Vector"]:
+    points: np.ndarray, rv3d: bpy.types.RegionView3D | None
+) -> np.ndarray:
     """Lift world-space points off the surface, towards the viewpoint.
 
     Without it, depth-tested lines on the surface come out as a stipple.
-    One view direction for the whole batch.
+    One view direction for the whole batch; the whole array at once.
     """
-    if rv3d is None or not points:
+    if rv3d is None or not len(points):
         return points
     inverse = rv3d.view_matrix.inverted()
-    towards = inverse.col[2].to_3d().normalized()  # camera +Z: back at the viewer
-    origin = inverse.translation
-    return [point + towards * ((point - origin).length * DEPTH_NUDGE)
-            for point in points]
+    towards = np.array(inverse.col[2].to_3d().normalized(), dtype=np.float32)  # back at the viewer
+    origin = np.array(inverse.translation, dtype=np.float32)
+    distance = np.linalg.norm(points - origin, axis=1) * DEPTH_NUDGE
+    return points + distance[:, None] * towards
 
 
 def _draw_cad_structure(
@@ -1202,8 +1259,8 @@ def _draw_cad_structure(
     else:
         gpu.state.depth_test_set('LESS_EQUAL')
 
-    def place(points: list["mathutils.Vector"]) -> list["mathutils.Vector"]:
-        world = [matrix @ point for point in points]
+    def place(points: list["mathutils.Vector"]) -> np.ndarray:
+        world = _to_world(points, matrix)
         return world if xray else _towards_viewer(world, rv3d)
 
     # Flow first, edges over it.
@@ -1409,6 +1466,7 @@ def _facing_away(
     return normal.dot(eye) > 0.0
 
 
+@_reads_recent_fingerprints
 def _draw_patch_debug() -> None:
     context = bpy.context
     state = getattr(context.scene, "plasticity_retop", None)

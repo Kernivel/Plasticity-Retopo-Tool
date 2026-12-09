@@ -213,10 +213,9 @@ check("the preview's lift is the result's, times the margin",
       mod is not None and abs(mod.strength - base_lift) < 1e-6,
       f"mod={mod}, strength={mod.strength if mod else 'N/A'}, base={base_lift}")
 
-# An explicit Result Offset, since the default 0 means "derive it from the
-# object's size" and doubling zero moves nothing.
-before_offset = state.result_offset
-state.result_offset = 1.0
+# A different factor moves the lift.
+before_offset = state.result_offset_factor
+state.result_offset_factor = before_offset * 2.0 + 1.0
 raised = (pr.mesh_build.result_lift(bpy.context, obj)
           * pr.mesh_build.PREVIEW_LIFT_RATIO)
 mod_after = preview_obj.modifiers.get(pr.mesh_build.OFFSET_MODIFIER_NAME)
@@ -225,7 +224,7 @@ check("and follows it when it changes",
       and abs(raised - base_lift) > 1e-9,
       f"strength={mod_after.strength if mod_after else 'N/A'}, "
       f"want={raised}, was={base_lift}")
-state.result_offset = before_offset
+state.result_offset_factor = before_offset
 
 apex_local_before = preview_obj.data.vertices[-1].co.copy()  # base mesh, unaffected by the modifier
 
@@ -654,11 +653,11 @@ check("with no session everything rests",
 # Result offset: keeps the retopo off the CAD surface so they don't z-fight,
 # without ever changing the geometry that renders/exports.
 # ---------------------------------------------------------------------------
-state.result_offset = 0.0  # automatic
+state.result_offset_factor = 1.0
 pr.mesh_build.refresh_result_appearance(bpy.context)
 off_mod = active_result.modifiers.get(pr.mesh_build.RESULT_OFFSET_MODIFIER_NAME)
-check("auto result offset adds a Displace modifier", off_mod is not None)
-check("auto offset scales with the source object, not a magic constant",
+check("the result offset adds a Displace modifier", off_mod is not None)
+check("a factor of 1 is a share of the source object's size",
       off_mod is not None and off_mod.strength > 0.0
       and abs(off_mod.strength - obj.dimensions.length * pr.mesh_build.AUTO_OFFSET_RATIO) < 1e-9,
       f"strength={off_mod.strength if off_mod else 'N/A'}, dims={tuple(obj.dimensions)}")
@@ -669,13 +668,19 @@ check("result offset displaces along normals from zero",
       off_mod is not None and off_mod.direction == 'NORMAL' and off_mod.mid_level == 0.0,
       f"direction={off_mod.direction if off_mod else 'N/A'}")
 
-state.result_offset = 0.002  # 2 mm, in Blender units
+state.result_offset_factor = 2.5
 pr.mesh_build.refresh_result_appearance(bpy.context)
 off_mod = active_result.modifiers.get(pr.mesh_build.RESULT_OFFSET_MODIFIER_NAME)
-check("an explicit result offset is used as is, in Blender units",
-      off_mod is not None and abs(off_mod.strength - 0.002) < 1e-9,
+check("the factor scales the lift linearly",
+      off_mod is not None
+      and abs(off_mod.strength - 2.5 * obj.dimensions.length * pr.mesh_build.AUTO_OFFSET_RATIO) < 1e-9,
       f"strength={off_mod.strength if off_mod else 'N/A'}")
-state.result_offset = 0.0
+state.result_offset_factor = 0.0
+pr.mesh_build.refresh_result_appearance(bpy.context)
+check("a factor of 0 removes the offset",
+      active_result.modifiers.get(pr.mesh_build.RESULT_OFFSET_MODIFIER_NAME) is None)
+state.result_offset_factor = 1.0
+pr.mesh_build.refresh_result_appearance(bpy.context)
 
 # The committed geometry itself must be untouched by the cosmetic offset.
 vert_before = active_result.data.vertices[0].co.copy()
@@ -736,6 +741,7 @@ if "preview_color" in state.keys():
     del state["preview_color"]
 state["preview_color"] = [0.1, 0.2, 0.3]
 state["ui_tab"] = 4  # the old Keybinds tab
+state["result_offset"] = 0.002  # the old offset, a distance
 check("a legacy file is migrated", pr.state.migrate_legacy(state))
 check("a distance typed in mm becomes Blender units",
       abs(state.boundary_weld_distance - 0.002) < 1e-9, state.boundary_weld_distance)
@@ -745,6 +751,7 @@ check("an old colour takes its old alpha",
       tuple(state.preview_color))
 check("the old alpha setting is gone", "preview_alpha" not in state.keys())
 check("an old tab opens Settings", state.ui_tab == 'SETTINGS', state.ui_tab)
+check("the old offset distance is dropped", "result_offset" not in state.keys())
 check("a migrated file migrates no further", not pr.state.migrate_legacy(state))
 state.boundary_weld_distance = saved_weld
 state.preview_color = saved_color

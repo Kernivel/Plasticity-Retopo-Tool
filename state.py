@@ -305,13 +305,11 @@ class RetopPatchState(bpy.types.PropertyGroup):
                      "the viewport's colour to Object to see it",
         update=_result_appearance_update,
     )
-    result_offset: bpy.props.FloatProperty(
-        name="Result Offset", default=0.0, min=0.0, soft_max=10.0, precision=4,
-        subtype='DISTANCE',
-        description="Lift the committed retopology off the CAD surface along its normals so the two "
-                     "don't z-fight in the viewport. 0 = automatic "
-                     "(0.1%% of the source object's size). Viewport-only: it's a Displace modifier "
-                     "with rendering disabled, so the stored geometry stays exactly on the surface",
+    result_offset_factor: bpy.props.FloatProperty(
+        name="Surface Offset", default=1.0, min=0.0, soft_max=10.0, step=10, precision=2,
+        description="Lift the retopology off the CAD surface so the two don't z-fight. "
+                     "1 is 0.1%% of the model's size, so it drags the same on any model. "
+                     "0 turns it off. Viewport only: the stored geometry stays on the surface",
         update=_result_appearance_update,
     )
     result_shade_smooth: bpy.props.BoolProperty(
@@ -560,6 +558,17 @@ class RetopPatchState(bpy.types.PropertyGroup):
                      "what you see is still exactly where the topology is. Off: the retopology "
                      "is occluded as usual, which is how you check it sits on the surface",
     )
+    tweak_retopology_overlay: bpy.props.BoolProperty(
+        name="Retopology Overlay", default=True,
+        description="Use Blender's Retopology overlay while hand-editing: see-through faces, "
+                     "pushed toward the view by the surface offset. Replaces Draw In Front. "
+                     "Needs Blender 3.6 or later",
+    )
+    tweak_backface_wire: bpy.props.BoolProperty(
+        name="Back Faces as Wire", default=True,
+        description="Turn on Backface Culling while hand-editing, so a flipped face shows as "
+                     "wire only",
+    )
     tweak_snap_surface: bpy.props.BoolProperty(
         name="Snap to CAD Surface", default=True,
         description="Add Face Nearest to the vertex snapping while hand-editing, so a vertex you "
@@ -571,6 +580,9 @@ class RetopPatchState(bpy.types.PropertyGroup):
     # mid-edit keeps them.
     tweak_saved_tool_settings: bpy.props.StringProperty(
         name="Saved Tool Settings", default="")
+    # 3D view overlay and shading before the round trip, as JSON.
+    tweak_saved_view_settings: bpy.props.StringProperty(
+        name="Saved View Settings", default="")
     tweak_return_object: bpy.props.StringProperty(
         name="Hand-edit Return Object", default="")
     # The object the round trip is about, and the phase it started from.
@@ -718,7 +730,6 @@ def scale_default_spans(
 # Settings stored in Blender units, shown in the scene's units.
 DISTANCE_PROPS = (
     "small_side_tolerance",
-    "result_offset",
     "pick_depth_tolerance",
     "pick_max_distance",
     "boundary_weld_distance",
@@ -763,6 +774,12 @@ def migrate_legacy(state: RetopPatchState) -> bool:
         if alpha_name in keys:
             del state[alpha_name]
             changed = True
+
+    # The distance `result_offset` became `result_offset_factor`.
+    # A distance has no factor without the model, so it is dropped.
+    if "result_offset" in keys:
+        del state["result_offset"]
+        changed = True
 
     # The Picker and Keybinds tabs merged into Settings.
     if "ui_tab" in keys and int(state["ui_tab"]) in (1, 4):

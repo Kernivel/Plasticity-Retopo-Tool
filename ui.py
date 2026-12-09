@@ -463,7 +463,13 @@ def _draw_tweak_settings(
     options.prop(state, "tweak_snap_surface")
     # Not in the snapshot: applies at once.
     options.separator()
-    options.prop(state, "tweak_draw_in_front")
+    if mesh_build.retopology_overlay_supported():
+        options.prop(state, "tweak_retopology_overlay")
+    front = options.row()
+    front.active = not (state.tweak_retopology_overlay
+                        and mesh_build.retopology_overlay_supported())
+    front.prop(state, "tweak_draw_in_front")
+    options.prop(state, "tweak_backface_wire")
 
 
 def _draw_tab_patch(
@@ -571,6 +577,22 @@ def _toggle_with_value(
     sub.prop(state, value, text=value_text, slider=True)
 
 
+def _surface_offset_text(state: "state_mod.RetopPatchState") -> str:
+    """The lift of the current object, in scene units, or "" if none."""
+    try:
+        name = state.source_object_name or state.session_object_name
+        source = bpy.data.objects.get(name) if name else None
+        if source is None:
+            return ""
+        lift = mesh_build.result_lift(bpy.context, source)
+        units = bpy.context.scene.unit_settings
+        return bpy.utils.units.to_string(
+            units.system, 'LENGTH', lift * units.scale_length, precision=3)
+    except Exception:
+        # Never raise inside a panel draw.
+        return ""
+
+
 def _draw_tab_display(
     layout: bpy.types.UILayout, state: "state_mod.RetopPatchState"
 ) -> None:
@@ -579,7 +601,11 @@ def _draw_tab_display(
     if body:
         _draw_palette(body, state)
         body.separator()
-        body.prop(state, "result_offset", text="Surface Offset")
+        row = body.row(align=True)
+        row.prop(state, "result_offset_factor", text="Surface Offset")
+        lift = _surface_offset_text(state)
+        if lift:
+            row.label(text=lift)
         col = body.column(align=True)
         col.prop(state, "result_see_through", text="Draw Retopo In Front")
         _toggle_with_value(col, state, "result_show_wire",
@@ -857,6 +883,11 @@ class VIEW3D_PT_retop(bpy.types.Panel):
     bl_category = "Retop"
 
     def draw(self, context: bpy.types.Context) -> None:
+        # Drawing only reads: a recent fingerprint will do.
+        with patch_data.fast_fingerprints():
+            VIEW3D_PT_retop._draw_panel(self, context)
+
+    def _draw_panel(self, context: bpy.types.Context) -> None:
         layout = self.layout
         state = context.scene.plasticity_retop
         obj = context.active_object

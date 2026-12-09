@@ -899,8 +899,10 @@ def _raycast_patch_ray(
             origin = location + ray_direction * max(1e-6, distance * 1e-5)
             continue
 
-        analysis = (patch_data.analyse_surfaces(hit_obj.data) if surfaces
-                    else patch_data.analyse(hit_obj.data))
+        # A pick reads only: a recent fingerprint will do.
+        with patch_data.fast_fingerprints():
+            analysis = (patch_data.analyse_surfaces(hit_obj.data) if surfaces
+                        else patch_data.analyse(hit_obj.data))
         face_id_of_poly = analysis.face_id_of_poly
         if index < 0 or index >= len(face_id_of_poly):
             return None, None, None
@@ -930,7 +932,8 @@ def patch_hit_distance(
     if not hit:
         return None
 
-    face_id_of_poly = patch_data.analyse(obj.data).face_id_of_poly
+    with patch_data.fast_fingerprints():
+        face_id_of_poly = patch_data.analyse(obj.data).face_id_of_poly
     if index < 0 or index >= len(face_id_of_poly) or face_id_of_poly[index] != face_id:
         return None
 
@@ -1091,6 +1094,18 @@ def _raycast_patch(
         return None, None, None
 
     return _raycast_patch_ray(context, ray_origin, ray_direction, space=context.space_data)
+
+
+def _set_if_changed(
+    state: "state_mod.RetopPatchState", name: str, value: object
+) -> None:
+    """Write a hover property only when it changes.
+
+    Every write redraws the panel, even with the same value: a mouse move
+    would redraw it each time.
+    """
+    if getattr(state, name) != value:
+        setattr(state, name, value)
 
 
 def nearest_side_to_cursor(
@@ -2004,10 +2019,10 @@ class RETOP_OT_session(bpy.types.Operator):
         state = context.scene.plasticity_retop
 
         if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
-            state.hovered_bubble = side_bubble_under_cursor(context, event)
+            _set_if_changed(state, "hovered_bubble", side_bubble_under_cursor(context, event))
             # The side and copy hovers mean nothing here.
-            state.hovered_side = -1
-            state.copy_hover_face_id = -1
+            _set_if_changed(state, "hovered_side", -1)
+            _set_if_changed(state, "copy_hover_face_id", -1)
             return {'RUNNING_MODAL'}
 
         if event.type == 'LEFTMOUSE' and keymap.is_press(event):
@@ -2029,11 +2044,11 @@ class RETOP_OT_session(bpy.types.Operator):
         state = context.scene.plasticity_retop
 
         if event.type == 'MOUSEMOVE':
-            state.hovered_side = nearest_side_to_cursor(context, event)
+            _set_if_changed(state, "hovered_side", nearest_side_to_cursor(context, event))
             # No copy outline over a side: Ctrl+click there opens the editor.
-            state.copy_hover_face_id = (
+            _set_if_changed(state, "copy_hover_face_id", (
                 -1 if state.hovered_side != -1
-                else _copy_source_under_cursor(context, event))
+                else _copy_source_under_cursor(context, event)))
             return {'RUNNING_MODAL'}
 
         if event.type == 'LEFTMOUSE' and keymap.is_press(event):
@@ -2301,7 +2316,7 @@ class RETOP_OT_session(bpy.types.Operator):
         # N-panel inside the same area. See "The modal swallows nothing outside
         # the 3D view's WINDOW region" in CLAUDE.md.
         if not over_viewport:
-            state.hovered_side = -1
+            _set_if_changed(state, "hovered_side", -1)
             if state.surface_hover_face_id != -1:
                 clear_surface_hover(state)
                 mesh_build.refresh_preview_appearance(context)
@@ -2328,8 +2343,8 @@ class RETOP_OT_session(bpy.types.Operator):
                                          event.shift if shift is None else shift)
                 if (event.type == 'MOUSEMOVE' and event.shift) or shift:
                     # No side or copy hover under a surface pick.
-                    state.hovered_side = -1
-                    state.copy_hover_face_id = -1
+                    _set_if_changed(state, "hovered_side", -1)
+                    _set_if_changed(state, "copy_hover_face_id", -1)
                     return {'RUNNING_MODAL'}
 
             # The corner editor owns the mouse while open.
@@ -2464,7 +2479,10 @@ class RETOP_OT_session(bpy.types.Operator):
         if state.session_phase not in {'PATCH', 'ADJUST'} or not _is_plasticity_mesh(obj):
             self._watched_source = None
             return
-        watched = (obj.name, mesh_build.source_signature(obj.data))
+        # Every 0.1 s: a recent fingerprint will do. A change shows up through
+        # the depsgraph, or within `patch_data.FINGERPRINT_TTL`.
+        with patch_data.fast_fingerprints():
+            watched = (obj.name, mesh_build.source_signature(obj.data))
         previous = self._watched_source
         self._watched_source = watched
         if previous is None or previous[0] != watched[0] or previous == watched:
@@ -4100,6 +4118,9 @@ def _on_undo_redo(
     """
     global _undo_needs_reconcile
 
+    # Undo swaps datablocks: no reused fingerprint survives it.
+    patch_data.touch_all()
+
     state = getattr(scene, "plasticity_retop", None)
     if state is None:
         return
@@ -4139,14 +4160,36 @@ def _on_load_post(_path: str = "") -> None:
     A modal does not survive a file load, but the property asking for it does.
     """
     overlay.debug_hover = None
+    patch_data.touch_all()
     state_mod.migrate_all_scenes()
     sync_patch_hover()
+
+
+@bpy.app.handlers.persistent
+def _on_depsgraph_update(
+    _scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph
+) -> None:
+    """Mark every mesh whose geometry changed, so its fingerprint is exact.
+
+    Covers Edit Mode, a bridge refresh and Blender's own tools. Must stay
+    cheap: it runs on every depsgraph update.
+    """
+    for update in depsgraph.updates:
+        datablock = update.id
+        if isinstance(datablock, bpy.types.Mesh):
+            patch_data.touch(datablock.original.name)
+        elif (isinstance(datablock, bpy.types.Object) and update.is_updated_geometry
+              and datablock.type == 'MESH'):
+            data = datablock.original.data
+            if data is not None:
+                patch_data.touch(data.name)
 
 
 _HANDLERS = (
     ("undo_post", "_on_undo_redo"),
     ("redo_post", "_on_undo_redo"),
     ("load_post", "_on_load_post"),
+    ("depsgraph_update_post", "_on_depsgraph_update"),
 )
 
 
@@ -4155,6 +4198,7 @@ def _register_handlers() -> None:
     bpy.app.handlers.undo_post.append(_on_undo_redo)
     bpy.app.handlers.redo_post.append(_on_undo_redo)
     bpy.app.handlers.load_post.append(_on_load_post)
+    bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
 
 
 def _unregister_handlers() -> None:

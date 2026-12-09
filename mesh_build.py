@@ -46,7 +46,8 @@ PREVIEW_OBJ_NAME = "RetopPreview"
 RESULT_NAME_SUFFIX = "_Retop"
 OFFSET_MODIFIER_NAME = "RetopPreviewOffset"
 RESULT_OFFSET_MODIFIER_NAME = "RetopResultOffset"
-AUTO_OFFSET_RATIO = 0.001  # of the source object's bounding-box diagonal
+# Lift per unit of `result_offset_factor`, as a share of the source's diagonal.
+AUTO_OFFSET_RATIO = 0.001
 # The preview is lifted by the result offset times this, so it draws above
 # committed patches (see preview_lift).
 PREVIEW_LIFT_RATIO = 1.5
@@ -1616,7 +1617,7 @@ def source_object_for_result(
 
 
 def _auto_offset_for(source_obj: bpy.types.Object | None) -> float:
-    """An anti-z-fighting offset proportional to the model's size."""
+    """The lift at a factor of 1: a share of the model's diagonal."""
     if source_obj is None:
         return 0.0
     dims = source_obj.dimensions
@@ -1624,20 +1625,23 @@ def _auto_offset_for(source_obj: bpy.types.Object | None) -> float:
     return diagonal * AUTO_OFFSET_RATIO
 
 
+def retopology_overlay_supported() -> bool:
+    """Whether this Blender has the Edit Mode Retopology overlay."""
+    overlay_type = getattr(bpy.types, "View3DOverlay", None)
+    rna = getattr(overlay_type, "bl_rna", None)
+    return rna is not None and "show_retopology" in rna.properties
+
+
 def result_lift(
     context: bpy.types.Context, source_obj: bpy.types.Object | None
 ) -> float:
-    """How far the committed retopology of `source_obj` is pushed off the CAD
-    surface, in Blender units: the explicit Result Offset, or the automatic
-    one derived from the object's size.
+    """How far the retopology of `source_obj` is pushed off the CAD surface.
 
+    In Blender units: `result_offset_factor` times `_auto_offset_for`.
     The preview is lifted by the same measure (`preview_lift`).
     """
     state = context.scene.plasticity_retop
-    offset = state.result_offset
-    if offset <= 0.0:
-        offset = _auto_offset_for(source_obj)
-    return offset
+    return _auto_offset_for(source_obj) * max(0.0, state.result_offset_factor)
 
 
 def preview_lift(context: bpy.types.Context) -> float:
@@ -1740,8 +1744,11 @@ def refresh_result_appearance(context: bpy.types.Context) -> None:
     # A setting, never implied by the session.
     see_through = state.result_see_through
     # A hand-edit draws the mesh being edited in front.
+    # The Retopology overlay replaces it when Blender has one.
     tweaking = (state.session_phase == 'TWEAK' and state.tweak_apply_setup
-                and state.tweak_draw_in_front)
+                and state.tweak_draw_in_front
+                and not (state.tweak_retopology_overlay
+                         and retopology_overlay_supported()))
 
     active_name = ""
     # A hand-edit started in the OBJECT phase names its own source.
@@ -2104,6 +2111,7 @@ _CRACK_CACHE_LIMIT = 4
 
 def invalidate_crack_cache() -> None:
     _crack_cache.clear()
+    _crack_segment_cache.clear()
 
 
 def _open_edges(
@@ -2306,9 +2314,28 @@ def crack_segments(
     """Cracked borders as dashed point pairs, for one LINES batch.
 
     Dashed in the geometry: the builtin polyline shader has no stipple.
+    Cached on `crack_edges`' own result: a draw handler reads it.
     """
+    edges = crack_edges(source_obj)
+    key = source_obj.name
+    cached = _crack_segment_cache.get(key)
+    if cached is not None and cached[0] is edges and cached[1] == dash:
+        return cached[2]
+    segments = _dash_cracks(edges, dash)
+    if len(_crack_segment_cache) >= _CRACK_CACHE_LIMIT and key not in _crack_segment_cache:
+        _crack_segment_cache.pop(next(iter(_crack_segment_cache)))
+    _crack_segment_cache[key] = (edges, dash, segments)
+    return segments
+
+
+# source object name -> (crack_edges result, dash, segments)
+_crack_segment_cache: "dict[str, tuple[list, float, list[mathutils.Vector]]]" = {}
+
+
+def _dash_cracks(edges: "list[CrackEdge]", dash: float) -> list[mathutils.Vector]:
+    """The dashing itself, so `crack_segments` is only the cache around it."""
     segments = []
-    for _owner, _other, polyline in crack_edges(source_obj):
+    for _owner, _other, polyline in edges:
         for a, b in zip(polyline, polyline[1:]):
             span = (b - a).length
             if span <= 0.0:
@@ -2346,6 +2373,30 @@ def flatten_boundary_points(
     return points if len(points) >= 2 else []
 
 
+def _box_of(
+    points: list[mathutils.Vector],
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """(low corner, high corner) of `points`."""
+    if not points:
+        inf = float("inf")
+        return (inf, inf, inf), (-inf, -inf, -inf)
+    return (tuple(min(p[axis] for p in points) for axis in range(3)),
+            tuple(max(p[axis] for p in points) for axis in range(3)))
+
+
+def _box_distance(
+    point: mathutils.Vector,
+    box: tuple[tuple[float, float, float], tuple[float, float, float]],
+) -> float:
+    """Distance from `point` to a box: never more than to anything inside it."""
+    low, high = box
+    total = 0.0
+    for axis in range(3):
+        gap = max(low[axis] - point[axis], 0.0, point[axis] - high[axis])
+        total += gap * gap
+    return math.sqrt(total)
+
+
 def match_side_to_points(
     pool: list[mathutils.Vector],
     side_points: list[mathutils.Vector],
@@ -2375,13 +2426,25 @@ def match_side_to_points(
     if len(pool) < 2:
         return None, "nothing committed yet"
 
+    # A point farther than `tolerance` from the side's box is farther from the
+    # side too: skip it without walking the polyline. Most of the pool is.
+    low = [min(p[axis] for p in side_points) - tolerance for axis in range(3)]
+    high = [max(p[axis] for p in side_points) + tolerance for axis in range(3)]
+
+    # The box test again, for the rivals: never nearer than their box.
+    rival_boxes = [_box_of(other) for other in rivals] if rivals else []
+
     found = []
     for point in pool:
+        if not (low[0] <= point[0] <= high[0] and low[1] <= point[1] <= high[1]
+                and low[2] <= point[2] <= high[2]):
+            continue
         distance, at = _distance_to_polyline(point, side_points)
         if distance > tolerance:
             continue
-        if rivals and any(_distance_to_polyline(point, other)[0] < distance - merge
-                          for other in rivals):
+        if rivals and any(_box_distance(point, box) < distance - merge
+                          and _distance_to_polyline(point, other)[0] < distance - merge
+                          for other, box in zip(rivals, rival_boxes)):
             continue  # it lies along another side of this patch, not this one
         found.append((at, distance, point))
     if not found:

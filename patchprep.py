@@ -295,7 +295,29 @@ def reprojection_bvh(mesh: "bpy.types.Mesh", face_id: int) -> "BVHTree | None":
     The patch's own polygons, with its detail surfaces replaced by a cap across
     their rim. Never a hole: `find_nearest` would answer with the rim.
     See "A detail surface is covered, not followed" in CLAUDE.md.
+
+    Cached per (mesh, face id) on `patch_data.mesh_fingerprint`: a hover asks
+    for it on every patch it crosses. The tree is only ever read.
     """
+    key = (mesh.name, face_id)
+    fingerprint = patch_data.mesh_fingerprint(mesh)
+    cached = _bvh_cache.get(key)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+    bvh = _build_reprojection_bvh(mesh, face_id)
+    if len(_bvh_cache) >= _BVH_CACHE_LIMIT and key not in _bvh_cache:
+        _bvh_cache.pop(next(iter(_bvh_cache)))
+    _bvh_cache[key] = (fingerprint, bvh)
+    return bvh
+
+
+# (mesh name, face id) -> (mesh fingerprint, tree or None)
+_bvh_cache: "dict[tuple[str, int], tuple[tuple, BVHTree | None]]" = {}
+_BVH_CACHE_LIMIT = 16
+
+
+def _build_reprojection_bvh(mesh: "bpy.types.Mesh", face_id: int) -> "BVHTree | None":
+    """`reprojection_bvh` itself, so that one is only the cache around it."""
     analysis = patch_data.analyse(mesh)
     patch = analysis.patches.get(face_id)
     if patch is None:

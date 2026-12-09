@@ -4,7 +4,8 @@
 tool settings for manual retopology and enters Edit Mode. `Tab` again comes
 back. The addon owns the two ends of that trip:
 
-- the setup: vertex snapping onto the same mesh, auto-merge;
+- the setup: vertex snapping onto the same mesh, auto-merge, and per 3D view
+  the Retopology overlay and backface culling;
 - the repair on the way out (`mesh_build.repair_manual_edits`): faces with no
   patch id and vertices with a copied corner id.
 
@@ -12,6 +13,7 @@ Never from `ADJUST`: a re-edit's faces are out of the result mesh, and edits
 made while Blender holds it in Edit Mode would lose them.
 """
 import json
+from collections.abc import Iterator
 
 import bpy
 
@@ -58,6 +60,89 @@ def _wanted_settings(
         "double_threshold": state.tweak_merge_distance,
         "mesh_select_mode": (True, False, False),
     }
+
+
+# 3D view settings this mode overwrites, per viewport: (owner, attribute).
+_VIEW_KEYS = (
+    ("overlay", "show_retopology"),
+    ("overlay", "retopology_offset"),
+    ("shading", "show_backface_culling"),
+)
+
+
+def _view_spaces(context: bpy.types.Context) -> Iterator[tuple[int, bpy.types.SpaceView3D]]:
+    """(area index, 3D view space) for every 3D view of the current screen."""
+    screen = getattr(context, "screen", None)
+    if screen is None:
+        return
+    for index, area in enumerate(screen.areas):
+        if area.type == 'VIEW_3D':
+            yield index, area.spaces.active
+
+
+def _wanted_view_settings(
+    context: bpy.types.Context,
+    state: "state_mod.RetopPatchState",
+    source: bpy.types.Object,
+) -> dict[str, object]:
+    """The overlay and shading values a hand-edit wants, keyed `owner.attr`."""
+    wanted: dict[str, object] = {}
+    if state.tweak_retopology_overlay and mesh_build.retopology_overlay_supported():
+        wanted["overlay.show_retopology"] = True
+        wanted["overlay.retopology_offset"] = mesh_build.result_lift(context, source)
+    if state.tweak_backface_wire:
+        wanted["shading.show_backface_culling"] = True
+    return wanted
+
+
+def _write_view(space: object, values: dict[str, object]) -> None:
+    for key, value in values.items():
+        owner_name, _, attr = key.partition(".")
+        owner = getattr(space, owner_name, None)
+        if owner is None or not hasattr(owner, attr):
+            continue
+        try:
+            setattr(owner, attr, value)
+        except (TypeError, ValueError, AttributeError):
+            pass
+
+
+def apply_view_settings(
+    context: bpy.types.Context,
+    state: "state_mod.RetopPatchState",
+    source: bpy.types.Object,
+) -> None:
+    """Snapshot every 3D view's overlay and shading, then set up the hand-edit."""
+    wanted = _wanted_view_settings(context, state, source)
+    if not wanted:
+        return
+    saved: dict[str, dict[str, object]] = {}
+    for index, space in _view_spaces(context):
+        values: dict[str, object] = {}
+        for owner_name, attr in _VIEW_KEYS:
+            owner = getattr(space, owner_name, None)
+            if owner is not None and hasattr(owner, attr):
+                values[f"{owner_name}.{attr}"] = getattr(owner, attr)
+        saved[str(index)] = values
+        _write_view(space, wanted)
+    state.tweak_saved_view_settings = json.dumps(saved)
+
+
+def restore_view_settings(context: bpy.types.Context) -> None:
+    """Put back what `apply_view_settings` overwrote, and forget the snapshot."""
+    state = context.scene.plasticity_retop
+    raw = state.tweak_saved_view_settings
+    state.tweak_saved_view_settings = ""
+    if not raw:
+        return
+    try:
+        saved = json.loads(raw)
+    except ValueError:
+        return
+    for index, space in _view_spaces(context):
+        values = saved.get(str(index))
+        if values:
+            _write_view(space, values)
 
 
 def _jsonable(value: object) -> object:
@@ -200,10 +285,15 @@ def enter_tweak(context: bpy.types.Context) -> str | None:
             snapshot_tool_settings(context))
         apply_tool_settings(context, _wanted_settings(state))
 
-        # Draw the retopology in front for the trip. Set on the object
-        # directly: refresh_result_appearance writes mesh data, which Edit
-        # Mode would own.
-        if state.tweak_draw_in_front:
+        # The Retopology overlay and backface culling, per 3D view.
+        apply_view_settings(context, state, source)
+
+        # Draw the retopology in front for the trip, unless the overlay does.
+        # Set on the object directly: refresh_result_appearance writes mesh
+        # data, which Edit Mode would own.
+        uses_overlay = (state.tweak_retopology_overlay
+                        and mesh_build.retopology_overlay_supported())
+        if state.tweak_draw_in_front and not uses_overlay:
             result.show_in_front = True
 
     try:
@@ -222,6 +312,7 @@ def restore_tool_settings(context: bpy.types.Context) -> None:
     Separate from `exit_tweak`: entering can fail after the settings were
     applied.
     """
+    restore_view_settings(context)
     state = context.scene.plasticity_retop
     raw = state.tweak_saved_tool_settings
     state.tweak_saved_tool_settings = ""

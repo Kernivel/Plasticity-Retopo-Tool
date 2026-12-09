@@ -22,12 +22,18 @@ Pressing <kbd>Tab</kbd> again returns to the addon.
 - **Face Nearest** on top (*Snap to CAD Surface*), so a dragged vertex stays on
   the CAD surface. Turn it off when the surface is in your way.
 - **Vertex select mode.**
-- **The result drawn in front** (*Draw In Front While Editing*, on by default),
+- **Blender's Retopology overlay** (*Retopology Overlay*, on by default). The
+  faces are see-through and pushed toward you by the surface offset, so they
+  stay readable on the CAD surface. Needs Blender 3.6 or later.
+- **The result drawn in front** (*Draw In Front While Editing*), when the
+  overlay is off or missing.
+- **Backface culling** (*Back Faces as Wire*, on by default), so a flipped face
+  shows as wire only.
 
 Settings are read on the way **in**. They sit in the panel's session block
 during the trip, and a change takes effect from the next one.
 
-**Your own snapping and auto-merge settings are saved on the way in and put back
+**Your own snapping, auto-merge and viewport settings are saved on the way in and put back
 on the way out** — including when the session ends mid-edit, and when a trip is
 closed by the mode dropdown or by a script rather than by <kbd>Tab</kbd>.
 
