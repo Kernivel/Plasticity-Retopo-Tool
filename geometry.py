@@ -483,3 +483,99 @@ def _improves(
         if after <= before:
             return False
     return True
+
+
+# A smoothing move may cost its worst cell this much of its quality, never more.
+SMOOTH_QUALITY_KEEP = 0.75
+
+
+def smooth_interior_points(
+    verts: "list[mathutils.Vector]",
+    faces: "list[tuple[int, ...]]",
+    pinned: "set[int] | list[int]",
+    bvh: "BVHTree",
+    iterations: int,
+    strength: float = RELAX_STRENGTH,
+) -> int:
+    """Laplacian smoothing of a patch's interior, in place, boundary fixed.
+
+    Unlike `relax_interior_points`, every interior vertex moves, not only
+    those next to a bad cell: this evens out rows that are skewed or wavy but
+    not badly shaped (opposite sides spaced differently by two matches).
+
+    - A move is refused if it turns a cell over, or costs its worst cell more
+      than SMOOTH_QUALITY_KEEP of its quality.
+    - Jacobi, reprojected every pass, nothing without a BVH.
+
+    Returns how many vertices moved. See "Smoothing" in CLAUDE.md.
+    """
+    if iterations <= 0 or bvh is None or not verts or not faces:
+        return 0
+
+    fixed = set(pinned)
+    neighbours: list[set[int]] = [set() for _ in verts]
+    incident: list[list[int]] = [[] for _ in verts]
+    for index, face in enumerate(faces):
+        count = len(face)
+        for i in range(count):
+            a = face[i]
+            b = face[(i + 1) % count]
+            if a != b:
+                neighbours[a].add(b)
+                neighbours[b].add(a)
+            if index not in incident[a]:
+                incident[a].append(index)
+
+    free = [i for i in range(len(verts)) if i not in fixed and neighbours[i]]
+    if not free:
+        return 0
+    start = [verts[i].copy() for i in free]
+
+    for _ in range(iterations):
+        updated = {}
+        for i in free:
+            ring = neighbours[i]
+            average = mathutils.Vector((0.0, 0.0, 0.0))
+            for j in ring:
+                average += verts[j]
+            average /= len(ring)
+            stepped = verts[i].lerp(average, strength)
+            step = (stepped - verts[i]).length
+            if step <= 1e-12:
+                continue
+            hit = bvh.find_nearest(stepped)
+            if hit is None or hit[0] is None:
+                continue
+            candidate = hit[0]
+            if (candidate - stepped).length > step:
+                continue  # the step left the patch
+            if _keeps_cells(verts, faces, incident[i], i, candidate):
+                updated[i] = candidate
+        if not updated:
+            break
+        for index, point in updated.items():
+            verts[index] = point
+
+    return sum(1 for i, was in zip(free, start)
+               if (verts[i] - was).length > 1e-9)
+
+
+def _keeps_cells(
+    verts: "list[mathutils.Vector]",
+    faces: "list[tuple[int, ...]]",
+    incident: "list[int]",
+    moved: int,
+    to: "mathutils.Vector",
+) -> bool:
+    """Whether moving `moved` to `to` turns no cell over and keeps the worst
+    one above SMOOTH_QUALITY_KEEP of what it was."""
+    before = min(cell_quality([verts[vi] for vi in faces[f]]) for f in incident)
+    worst = 1.0
+    for face_index in incident:
+        face = faces[face_index]
+        reference = mathutils.geometry.normal([verts[vi] for vi in face])
+        after = cell_quality([to if vi == moved else verts[vi] for vi in face], reference)
+        if after <= 0.0:
+            return False
+        worst = min(worst, after)
+    return worst >= SMOOTH_QUALITY_KEEP * before

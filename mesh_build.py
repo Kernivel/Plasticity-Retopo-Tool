@@ -182,9 +182,11 @@ def register_patch_settings(
     generator_name: str,
     side_groups: str = "",
     ngon_group_counts: str = "",
+    junctions: bool = True,
 ) -> None:
     """Record what a just-committed patch was built with, so it reopens the
-    same: spans, generator, side grouping and n-gon side counts.
+    same: spans, generator, side grouping, n-gon side counts, and whether its
+    sides were cut at junctions.
     """
     result_obj = bpy.data.objects.get(result_object_name_for(source_obj))
     if result_obj is None:
@@ -197,6 +199,7 @@ def register_patch_settings(
         "generator": generator_name,
         "side_groups": side_groups,
         "ngon_group_counts": ngon_group_counts,
+        "junctions": bool(junctions),
     }
     save_patch_settings_table(result_obj, table)
 
@@ -2478,7 +2481,7 @@ def match_side_to_points(
         if not partial:
             return None, ("neighbour stops short of this side's start"
                           if short_start else "neighbour stops short of this side's end")
-        return _complete_open_side(ordered, side_points)
+        return _complete_open_side(ordered, side_points, tolerance)
 
     return ordered, ""
 
@@ -2570,11 +2573,15 @@ def _at_along(
 
 
 def _complete_open_side(
-    ordered: list[mathutils.Vector], side_points: list[mathutils.Vector]
+    ordered: list[mathutils.Vector],
+    side_points: list[mathutils.Vector],
+    tolerance: float,
 ) -> tuple[list[mathutils.Vector] | None, str]:
     """A run covering part of an open side, extended to the whole of it.
 
     The side's own endpoints are kept exactly: corners weld by identity.
+    An end the run already reaches is snapped, never added again: a
+    second point there is a zero-length segment.
     """
     spacing = _run_spacing(ordered)
     if spacing <= 0.0:
@@ -2583,12 +2590,23 @@ def _complete_open_side(
     walked = _cumulative(side_points)
     head = _at_along(ordered[0], side_points)
     tail = _at_along(ordered[-1], side_points)
+    short_start = (ordered[0] - side_points[0]).length > tolerance
+    short_end = (ordered[-1] - side_points[-1]).length > tolerance
 
-    points = [side_points[0].copy()]
-    points += _fill(side_points, walked, 0.0, head, spacing)
-    points += ordered
-    points += _fill(side_points, walked, tail, walked[-1], spacing)
-    points.append(side_points[-1].copy())
+    body = list(ordered)
+    if not short_start:
+        body[0] = side_points[0].copy()
+    if not short_end:
+        body[-1] = side_points[-1].copy()
+
+    points = []
+    if short_start:
+        points.append(side_points[0].copy())
+        points += _fill(side_points, walked, 0.0, head, spacing)
+    points += body
+    if short_end:
+        points += _fill(side_points, walked, tail, walked[-1], spacing)
+        points.append(side_points[-1].copy())
     return points, ""
 
 

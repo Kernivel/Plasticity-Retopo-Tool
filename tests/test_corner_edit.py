@@ -571,6 +571,42 @@ for point in references[shared].applied_points:
     check("every vertex the neighbour committed is reproduced", closest < 1e-4, closest)
     break
 
+# ---------------------------------------------------------------------------
+#  The bubbles without the editor: shown, clickable, live preview
+# ---------------------------------------------------------------------------
+state.session_phase = 'ADJUST'  # set by the modal, absent here
+state.show_groups = True
+state.corner_edit = False
+state.hovered_side = -1
+state.hovered_bubble = shared
+check("editor closed, a bubble under the cursor can still be stepped",
+      bpy.ops.retop.toggle_corner.poll())
+check("and the plain click is the group step, not the side picker",
+      keymap.session_action_for(Event('LEFTMOUSE')) == "corner_toggle",
+      keymap.session_action_for(Event('LEFTMOUSE')))
+state.show_groups = False
+check("with the bubbles hidden, no bubble stays hovered", state.hovered_bubble == -1,
+      state.hovered_bubble)
+state.hovered_bubble = shared
+check("and nothing can be stepped", not bpy.ops.retop.toggle_corner.poll())
+state.show_groups = True
+
+sidematch.set_side_groups(state, {})
+pr.operators.regenerate_active_preview(bpy.context)
+sides_before = state.num_sides
+references = sidematch.active_sides()
+numbers = sidematch.group_numbers(references, state)
+state.hovered_bubble = shared
+bpy.ops.retop.toggle_corner(delta=numbers[neighbour_side] - numbers[shared])
+check("a step rebuilds the preview at once, editor closed",
+      state.num_sides == sides_before - 1, f"{sides_before} -> {state.num_sides}")
+check("and opens no editor", not state.corner_edit)
+pairs = pr.overlay._flow_pairs(state)
+check("flow arrows: two pairs on a quad, none otherwise",
+      len(pairs) == (2 if state.generator_name == pr.constants.QUAD else 0),
+      (state.generator_name, len(pairs)))
+state.hovered_bubble = -1
+
 pr.operators.end_session(bpy.context)
 
 print()

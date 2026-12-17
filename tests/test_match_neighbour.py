@@ -393,6 +393,9 @@ for face_id in (2, 3):
 check("both neighbours are committed", state.committed_patch_count == 2,
       state.committed_patch_count)
 
+# Junction cut off: the side runs whole along both neighbours and matches
+# both at once.
+state.anchor_junctions = False
 pr.operators.set_active_patch(bpy.context, obj2, 1)
 references = pr.sidematch.active_sides()
 bottom = [reference for reference in references
@@ -421,6 +424,37 @@ free = [reference for reference in references if not reference.available]
 check("the untouched sides are still refused", len(free) >= 1, len(free))
 check("with a reason, not silence", all(reference.reason for reference in free),
       [reference.reason for reference in free])
+
+
+# Junction cut on (the default): the side is cut where the two neighbours
+# meet, each piece matches its own neighbour, and the two stay one group, so
+# the patch is still a Quad. See "Junctions inside a side" in CLAUDE.md.
+state.anchor_junctions = True
+pr.operators.set_active_patch(bpy.context, obj2, 1)
+references = pr.sidematch.active_sides()
+pieces = sorted((reference for reference in references
+                 if all(abs(point.y) < 1e-6 for point in reference.points)),
+                key=lambda reference: reference.points[0].x)
+check("with the cut, the shared edge is two sides", len(pieces) == 2, len(pieces))
+if len(pieces) == 2:
+    check("cut where the two neighbours meet",
+          abs(pieces[0].points[-1].x - 2.0) < 1e-6 and abs(pieces[1].points[0].x - 2.0) < 1e-6,
+          f"{pieces[0].points[-1].x}, {pieces[1].points[0].x}")
+    check("each piece borders one neighbour",
+          [reference.neighbours for reference in pieces] == [[2], [3]],
+          [reference.neighbours for reference in pieces])
+    check("each matches what that neighbour put along it",
+          [reference.span for reference in pieces] == [2, 2],
+          [reference.span for reference in pieces])
+    check("and the two are one group",
+          pieces[0].group == pieces[1].group and pieces[0].grouped,
+          f"{pieces[0].group}, {pieces[1].group}")
+check("the generator still sees four sides", state.generator_name == "Quad",
+      state.generator_name)
+preview = bpy.data.objects.get(pr.mesh_build.PREVIEW_OBJ_NAME)
+xs = sorted(round(v.co.x, 5) for v in preview.data.vertices if abs(v.co.y) < 1e-6)
+check("the patch lands on both neighbours' vertices, without a click",
+      xs == [0.0, 1.0, 2.0, 3.0, 4.0], xs)
 
 pr.operators.end_session(bpy.context)
 

@@ -67,6 +67,18 @@ ranking it would drop the very thing the topological test exists to catch.
 Sides shorter than *Small Side Tolerance* are then merged into their neighbour,
 which is what keeps a two-triangle sliver from counting as a side of its own.
 
+### Junctions inside a side
+
+Where two Plasticity edges meet in the middle of a side, the angle test sees a
+straight line. The neighbours each have a real corner there, so an even
+resample would put no vertex on it, and the weld would split.
+
+So the side is cut at the junction, and the two pieces are put back into one
+group, as <kbd>Ctrl</kbd>+click on a side does by hand. The side count, and so the generator, does not
+change; the junction just becomes a vertex, and each piece matches the one face
+it borders. A junction closer than a tenth of the side to its end is ignored.
+**Vertex on Junctions** in the Patch panel turns this off.
+
 ### Too few corners
 
 A single closed curve — a disc, a bore rim — has no corners by either test, so it

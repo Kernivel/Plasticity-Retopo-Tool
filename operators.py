@@ -172,9 +172,12 @@ def nside_allocation(
     """
     ranked = []
     for key, (reference, points, pinned) in winners.items():
+        # A sub-side of a group ("sub:") is a pin on its group's allocation,
+        # not a side of the fan.
         if not key.startswith("side:"):
             continue
-        ranked.append((1 if pinned else 0, len(points), reference.index,
+        # The side's place among the groups, which is what the fan counts.
+        ranked.append((1 if pinned else 0, len(points), reference.group,
                        len(points) - 1))
     ranked.sort(reverse=True)
 
@@ -402,6 +405,43 @@ def _span_for_group(spans: dict[str, int], generator_name: str, position: int) -
     return max(1, spans.get(key, spans.get(sidematch.span_base(key), 1)))
 
 
+def _real_segments(points: "list[mathutils.Vector]") -> int:
+    """Segments longer than a quarter of the polyline's mean segment."""
+    lengths = [(b - a).length for a, b in zip(points, points[1:])]
+    if not lengths:
+        return 0
+    mean = sum(lengths) / len(lengths)
+    return max(1, sum(1 for d in lengths if d > 0.25 * mean))
+
+
+def _pinned_group_total(
+    subsides: "list[list[mathutils.Vector]]",
+    pins: dict[int, int],
+    matched: "dict[int, list[mathutils.Vector]] | None" = None,
+) -> int:
+    """Segments a group needs so its free pieces match its pinned ones'
+    density: the pins, plus at least one per free piece."""
+    def length(points):
+        return sum((b - a).length for a, b in zip(points, points[1:]))
+
+    pinned_length = sum(length(subsides[i]) for i in pins)
+    total = sum(pins.values())
+    # The density counts only real segments: a neighbour vertex a hair from
+    # the junction adds a sliver that would make the free pieces too dense.
+    # `matched` holds each pinned piece's neighbour points, by position.
+    matched = matched or {}
+    pinned_count = sum(min(pins[i], _real_segments(matched[i])) if i in matched
+                       else pins[i] for i in pins)
+    for i, sub in enumerate(subsides):
+        if i in pins:
+            continue
+        if pinned_length <= 1e-12 or pinned_count <= 0:
+            total += 1
+            continue
+        total += max(1, round(length(sub) * pinned_count / pinned_length))
+    return total
+
+
 def _side_groups_for(
     state: "state_mod.RetopPatchState",
     prepared: "patchprep.PreparedPatch",
@@ -460,7 +500,20 @@ def prepare_for_generation(
         state.small_side_tolerance,
         state.corner_method_ngon if ngon else state.corner_method_spans,
         # A span generator gets the outer boundary alone.
-        keep_holes=ngon)
+        keep_holes=ngon,
+        anchor_junctions=not ngon and junctions_on(state))
+
+
+def junctions_on(state: "state_mod.RetopPatchState") -> bool:
+    """Whether the active patch cuts its sides at junctions.
+
+    The patch's own record wins over the global setting: its grouping names
+    sides by index, and the cut changes the indices.
+    See "Junctions inside a side" in CLAUDE.md.
+    """
+    if state.patch_junctions >= 0:
+        return bool(state.patch_junctions)
+    return state.anchor_junctions
 
 
 def _generate_safely(
@@ -531,6 +584,8 @@ def _generate_for_face(
     """
     state = context.scene.plasticity_retop
     mesh = obj.data
+    # Only a quad built below gets arrows.
+    overlay.set_flow_paths(face_id, [])
 
     # Decide the mode first: the corner method depends on it.
     committed = mesh_build.is_patch_committed(obj, face_id)
@@ -596,6 +651,11 @@ def _generate_for_face(
                                               else len(prepared.sides))
         if generator is None:
             return None
+
+    # The CAD sides, before a match rewrites them: the flow arrows follow
+    # the surface, never the retopo's spacing.
+    cad_sides = ([_joined([prepared.sides[i] for i in run]) for run in groups]
+                 if groups else [list(side) for side in prepared.sides])
 
     sidematch.build_side_references(context, obj, prepared, face_id)
     # Collected now, applied once the spans are settled: a match both drives a
@@ -672,14 +732,16 @@ def _generate_for_face(
     # match only seeds the span on first generation, so a typed span wins.
     # See "An automatic match seeds a span; a pin decides it" in CLAUDE.md.
     # Weakest first, so the strongest match ends up driving the span.
+    matched_spans: set[str] = set()
     for key, (_reference, points, pinned) in sorted(
             winners.items(), key=lambda item: (item[1][2], len(item[1][1]))):
-        if key.startswith("side:"):
+        if key.startswith(("side:", "sub:")):
             continue
         if not (pinned or span_overrides is None):
             continue
         count = len(points) - 1
         base = sidematch.span_base(key)
+        matched_spans.add(base)
         if base == "span_u":
             span_u = count
         elif base == "span_v":
@@ -691,7 +753,10 @@ def _generate_for_face(
         # A group of `n` sub-sides needs at least `n` segments. Floored per
         # span, never globally.
         floors: dict[str, int] = {}
+        exact: dict[str, int] = {}
         group_pins = _group_pins(winners, groups)
+        matched_points = {reference.index: points
+                          for _key, (reference, points, _pinned) in winners.items()}
         for position, run in enumerate(groups):
             key = sidematch.span_base(
                 sidematch.span_key_for(generator.name, sidematch.SideSlot(
@@ -700,11 +765,38 @@ def _generate_for_face(
             # Room for the pins, plus one segment per other sub-side.
             needed = max(len(run), sum(pins.values()) + (len(run) - len(pins)))
             floors[key] = max(floors.get(key, 1), needed)
-        span_u = max(span_u, floors.get("span_u", 1))
-        span_v = max(span_v, floors.get("span_v", 1))
-        span = max(span, floors.get("span", 1))
+            if pins and (span_overrides is None or key not in span_overrides):
+                # The group's count, seeded as a lone matched side seeds its
+                # span: the pins, plus the free pieces at the pins' density.
+                # Otherwise the free pieces take whatever is left, and pinch.
+                exact[key] = max(exact.get(key, 0),
+                                 _pinned_group_total(
+                                     [prepared.sides[i] for i in run], pins,
+                                     {position_in: matched_points[index]
+                                      for position_in, index in enumerate(run)
+                                      if index in matched_points}))
+        current = {"span_u": span_u, "span_v": span_v, "span": span}
+        for key in exact:
+            # Never below what another group on the same span needs, nor
+            # below a lone side's match on it, which already decided it.
+            exact[key] = max(exact[key], floors.get(key, 1))
+            if key in matched_spans:
+                exact[key] = max(exact[key], current.get(key, 1))
+        span_u = exact.get("span_u", max(span_u, floors.get("span_u", 1)))
+        span_v = exact.get("span_v", max(span_v, floors.get("span_v", 1)))
+        span = exact.get("span", max(span, floors.get("span", 1)))
 
     spans = {"span_u": span_u, "span_v": span_v, "span": span}
+    nside_spokes = None
+    if generator.name == constants.NSIDE:
+        # The spoke allocation, as per-side spans, so `_honours` drops exactly
+        # the matches it could not fit. Before the groups: it sets their totals.
+        span = generators.nside.even_span(span)
+        nside_spokes, _refused = nside_allocation(
+            len(groups) if groups else len(prepared.sides), span, winners)
+        segments_of = generators.nside.side_segments(nside_spokes)
+        spans.update({f"side:{index}": count
+                      for index, count in enumerate(segments_of)})
     group_counts: "list[list[int]]" = []
     if groups:
         # Allocated once, here: the matching and the polylines must use the
@@ -716,18 +808,8 @@ def _generate_for_face(
                 group_pins[position]))
         for run, counts in zip(groups, group_counts):
             if len(run) > 1:
-                spans.update({f"side:{index}": count
+                spans.update({f"sub:{index}": count
                               for index, count in zip(run, counts)})
-    nside_spokes = None
-    if generator.name == constants.NSIDE:
-        # The spoke allocation, as per-side spans, so `_honours` drops exactly
-        # the matches it could not fit.
-        span = generators.nside.even_span(span)
-        nside_spokes, _refused = nside_allocation(
-            len(groups) if groups else len(prepared.sides), span, winners)
-        segments_of = generators.nside.side_segments(nside_spokes)
-        spans.update({f"side:{index}": count
-                      for index, count in enumerate(segments_of)})
 
     sidematch.apply_side_matches(context, obj, prepared, generator.name, spans, winners=winners)
 
@@ -759,10 +841,77 @@ def _generate_for_face(
         geometry.relax_interior_points(
             result.verts, result.faces, result.boundary_local_indices,
             bvh, state.relax_iterations)
+        geometry.smooth_interior_points(
+            result.verts, result.faces, result.boundary_local_indices,
+            bvh, state.smooth_iterations)
 
     mesh_build.update_preview_object(context, obj, result, corner_source_ids)
+    # Built once here, drawn every frame.
+    overlay.set_flow_paths(face_id, _flow_paths(
+        obj, mesh, face_id, generator, cad_sides, (span_u, span_v), bvh))
     return PatchPreview(generator, num_sides, prepared.num_loops, (span_u, span_v, span),
                         corner_source_ids, propagated, committed)
+
+
+# Samples along each flow arrow, and smoothing passes on it.
+FLOW_SAMPLES = 32
+FLOW_SMOOTH_PASSES = 4
+
+
+def _flow_paths(
+    obj: bpy.types.Object,
+    mesh: bpy.types.Mesh,
+    face_id: int,
+    generator: "generators.Generator",
+    sides: "list[list[mathutils.Vector]]",
+    spans: "tuple[int, int]",
+    bvh: "object | None",
+) -> "list[tuple[list[mathutils.Vector], str]]":
+    """[(world points, label)] across a quad, from its CAD sides.
+
+    The middle lines of a fine Coons grid over the CAD sides, snapped to
+    the surface and smoothed. Never from the retopo: its resolution
+    would show. Empty for anything but a quad.
+    """
+    if generator.name != constants.QUAD or len(sides) != 4:
+        return []
+    if any(len(side) < 2 for side in sides):
+        return []
+    if bvh is None:
+        bvh = patchprep.reprojection_bvh(mesh, face_id)
+    count = FLOW_SAMPLES
+    fine = [geometry.resample_polyline_by_arclength(side, count + 1) for side in sides]
+    grid = geometry.coons_patch_grid(fine[0], fine[1], fine[2], fine[3], count, count)
+    middle = count // 2
+    lines = (
+        ([grid[v][middle] for v in range(count + 1)], f"U {spans[0]}"),
+        ([grid[middle][u] for u in range(count + 1)], f"V {spans[1]}"),
+    )
+    matrix = obj.matrix_world
+    return [([matrix @ point for point in _on_surface(points, bvh)], label)
+            for points, label in lines]
+
+
+def _on_surface(
+    points: "list[mathutils.Vector]", bvh: "object | None",
+) -> "list[mathutils.Vector]":
+    """Snap a polyline to the surface and smooth it, ends fixed."""
+    def snap(line):
+        if bvh is None:
+            return line
+        out = []
+        for point in line:
+            hit = bvh.find_nearest(point)
+            out.append(hit[0] if hit is not None and hit[0] is not None else point)
+        return out
+
+    line = snap([point.copy() for point in points])
+    for _ in range(FLOW_SMOOTH_PASSES):
+        line = ([line[0]]
+                + [(a + b * 2.0 + c) / 4.0 for a, b, c in zip(line, line[1:], line[2:])]
+                + [line[-1]])
+        line = snap(line)
+    return line
 
 
 def regenerate_active_preview(context: bpy.types.Context) -> bool:
@@ -1465,6 +1614,7 @@ def _reopen_active_as(context: bpy.types.Context, obj: bpy.types.Object, face_id
     state = context.scene.plasticity_retop
     state.side_overrides = ""
     state.side_groups = ""
+    state.patch_junctions = -1
     state.ngon_group_counts = ""
     state.hovered_side = -1
     state.copy_source_face_id = -1
@@ -1614,13 +1764,19 @@ def load_patch_choices(
     state: "state_mod.RetopPatchState", obj: bpy.types.Object, face_id: int
 ) -> None:
     """Put back the per-patch choices `face_id` was committed with, or clear
-    them: the side grouping and the n-gon side counts.
+    them: the side grouping, the n-gon side counts and the junction cut.
 
-    Both name sides by index, so they are per patch. Called when a patch is
+    All three name sides by index, so they are per patch. Called when a patch is
     opened and by the hover.
     """
     stored_settings = mesh_build.lookup_patch_settings(obj, face_id) or {}
     state.side_groups = str(stored_settings.get("side_groups", "") or "")
+    # A record older than the junction cut was built without it: hovering it
+    # must show what is there, and its grouping names the uncut sides.
+    if "junctions" in stored_settings:
+        state.patch_junctions = 1 if stored_settings["junctions"] else 0
+    else:
+        state.patch_junctions = 0 if stored_settings else -1
     state.ngon_group_counts = str(stored_settings.get("ngon_group_counts", "") or "")
     state.group_warning = ""
     state.corner_edit = False
@@ -2034,6 +2190,37 @@ class RETOP_OT_session(bpy.types.Operator):
 
         return None
 
+    def _modal_bubbles(
+        self, context: bpy.types.Context, event: bpy.types.Event
+    ) -> set[str] | None:
+        """Mouse handling for the group bubbles, editor closed.
+
+        Takes the event only over a bubble. Elsewhere the side picker and
+        the commit click work as before.
+        """
+        state = context.scene.plasticity_retop
+        if len(sidematch.active_sides()) < 3:
+            _set_if_changed(state, "hovered_bubble", -1)
+            return None
+
+        # MOUSEMOVE only: the in-between events add nothing to a hover.
+        if event.type == 'MOUSEMOVE':
+            _set_if_changed(state, "hovered_bubble", side_bubble_under_cursor(context, event))
+            if state.hovered_bubble == -1:
+                return None
+            # Over a bubble: no side or copy hover.
+            _set_if_changed(state, "hovered_side", -1)
+            _set_if_changed(state, "copy_hover_face_id", -1)
+            return {'RUNNING_MODAL'}
+
+        if (event.type == 'LEFTMOUSE' and keymap.is_press(event)
+                and state.hovered_bubble != -1):
+            # Never a commit, whatever the binding does.
+            self._dispatch_bound(context, event)
+            return {'RUNNING_MODAL'}
+
+        return None
+
     def _modal_match(
         self, context: bpy.types.Context, event: bpy.types.Event
     ) -> set[str] | None:
@@ -2347,6 +2534,12 @@ class RETOP_OT_session(bpy.types.Operator):
                     _set_if_changed(state, "copy_hover_face_id", -1)
                     return {'RUNNING_MODAL'}
 
+            # The group bubbles, clickable without the editor.
+            if not state.corner_edit and state.show_groups:
+                consumed = self._modal_bubbles(context, event)
+                if consumed is not None:
+                    return consumed
+
             # The corner editor owns the mouse while open.
             if state.corner_edit:
                 consumed = self._modal_corners(context, event)
@@ -2613,7 +2806,8 @@ class RETOP_OT_commit_patch(bpy.types.Operator):
         mesh_build.register_patch_settings(
             source_obj, face_id, state.span_u, state.span_v, state.span,
             state.generator_name, state.side_groups,
-            state.ngon_group_counts if ngon_committed else "")
+            state.ngon_group_counts if ngon_committed else "",
+            junctions=junctions_on(state))
         if prepared is not None:
             register_spans_for(context, source_obj, prepared)
 
@@ -2811,7 +3005,8 @@ class RETOP_OT_toggle_corner(bpy.types.Operator):
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
         state = context.scene.plasticity_retop
-        return (state.session_active and state.corner_edit
+        shown = state.show_groups and state.session_phase == 'ADJUST'
+        return (state.session_active and (state.corner_edit or shown)
                 and state.hovered_bubble != -1)
 
     def execute(self, context: bpy.types.Context) -> set[str]:
@@ -2829,7 +3024,10 @@ class RETOP_OT_toggle_corner(bpy.types.Operator):
         stored[index] = stepped
         sidematch.set_side_groups(state, stored)
 
+        # The preview follows every step, never only on Enter.
+        regenerate_active_preview(context)
         refresh_group_warning(context)
+        references = sidematch.active_sides()
         counts = sidematch.loop_group_counts(
             references, sidematch.group_numbers(references, state))
         self.report({'INFO'}, state.group_warning

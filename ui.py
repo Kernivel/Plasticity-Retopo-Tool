@@ -355,6 +355,9 @@ def _draw_active_patch(
     # Relaxation needs reprojection: greyed out without it.
     relax.enabled = state.reproject
     relax.prop(state, "relax_iterations")
+    smooth = box.row()
+    smooth.enabled = state.reproject
+    smooth.prop(state, "smooth_iterations")
     if state.generator_name == constants.RING and not state.ngon_mode:
         axis = box.column(align=True)
         axis.label(text=f"Align Ring ({keymap.describe('ring_axis')} then X/Y/Z)")
@@ -518,6 +521,10 @@ def _draw_patch_settings(
     col = body.column(align=True)
     col.prop(state, "corner_angle_threshold")
     col.prop(state, "small_side_tolerance")
+    body.prop(state, "anchor_junctions")
+    row = body.row(align=True)
+    row.prop(state, "show_groups", toggle=True)
+    row.prop(state, "show_flow", toggle=True)
     body.prop(state, "boundary_weld_distance")
 
 

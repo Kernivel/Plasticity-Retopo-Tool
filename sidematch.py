@@ -42,7 +42,7 @@ class SideReference:
     __slots__ = ("index", "loop", "in_loop", "group", "grouped", "points", "match_points",
                  "neighbours", "reason", "strict_points",
                  "match_world", "applied", "applied_points",
-                 "outvoted", "tied_points", "tied_key")
+                 "outvoted", "tied_points", "tied_key", "joined")
 
     def __init__(
         self,
@@ -55,7 +55,11 @@ class SideReference:
         reason: str = "",
         strict_points: "list[mathutils.Vector] | None" = None,
         match_world: "list[mathutils.Vector] | None" = None,
+        joined: bool = False,
     ) -> None:
+        # Whether this side only continues the one before it through a
+        # junction: grouped with it by default (`group_numbers`).
+        self.joined = joined
         # Points this side takes although another side won its span, because
         # both want the same count (`_winning_matches`). `tied_key` is that span.
         self.tied_points = None
@@ -159,6 +163,7 @@ def build_side_references(
     for loop_i, loop_sides in enumerate(prepared.loops_sides):
         neighbours_of_side = (prepared.loops_neighbours[loop_i]
                               if loop_i < len(prepared.loops_neighbours) else [])
+        joined_of_side = _joined_flags(prepared, loop_i)
         for side_i, side in enumerate(loop_sides):
             neighbours = (neighbours_of_side[side_i]
                           if side_i < len(neighbours_of_side) else [])
@@ -187,6 +192,7 @@ def build_side_references(
                 reason=reason,
                 strict_points=strict_points,
                 match_world=[matrix @ point for point in (match_points or ())],
+                joined=joined_of_side[side_i],
             ))
             index += 1
 
@@ -407,12 +413,16 @@ class SideSlot:
     the generator.
     """
 
-    __slots__ = ("index", "loop", "in_loop")
+    __slots__ = ("index", "loop", "in_loop", "joined", "neighbour")
 
-    def __init__(self, index: int, loop: int, in_loop: int) -> None:
+    def __init__(self, index: int, loop: int, in_loop: int, joined: bool = False,
+                 neighbour: "int | None" = None) -> None:
         self.index = index
         self.loop = loop
         self.in_loop = in_loop
+        self.joined = joined
+        # The face covering most of the side, as `SideReference.neighbour`.
+        self.neighbour = neighbour
 
 
 def side_slots(prepared: "patchprep.PreparedPatch") -> list[SideSlot]:
@@ -421,10 +431,25 @@ def side_slots(prepared: "patchprep.PreparedPatch") -> list[SideSlot]:
     slots = []
     index = 0
     for loop_i, loop_sides in enumerate(prepared.loops_sides):
+        joined = _joined_flags(prepared, loop_i)
+        neighbours = (prepared.loops_neighbours[loop_i]
+                      if loop_i < len(prepared.loops_neighbours) else [])
         for side_i in range(len(loop_sides)):
-            slots.append(SideSlot(index, loop_i, side_i))
+            faces = neighbours[side_i] if side_i < len(neighbours) else []
+            slots.append(SideSlot(index, loop_i, side_i, joined[side_i],
+                                  faces[0] if faces else None))
             index += 1
     return slots
+
+
+def _joined_flags(prepared: "patchprep.PreparedPatch", loop: int) -> list[bool]:
+    """Per side of `loop`, whether it continues the one before it through a
+    junction. All False when the sides do not line up with the flags (a
+    re-cut loop)."""
+    count = len(prepared.loops_sides[loop])
+    flags = (prepared.loops_joined[loop]
+             if loop < len(getattr(prepared, "loops_joined", ())) else [])
+    return list(flags) if len(flags) == count else [False] * count
 
 
 def side_midpoint(points: list) -> object:
@@ -455,16 +480,55 @@ def group_numbers(
 ) -> dict[int, int]:
     """{flat side index: group number}, for every side of the patch.
 
-    The default is one group per side, numbered from 1 within each loop.
+    The default is one group per side, numbered from 1 within each loop. A
+    side cut off at a junction (`joined`) takes the number of the side before
+    it, so the generator still sees the side count of the corners alone.
     """
     stored = side_groups(state)
     numbers: dict[int, int] = {}
     for loop in sorted({reference.loop for reference in references}):
         ring = sorted((r for r in references if r.loop == loop),
                       key=lambda r: r.in_loop)
-        for position, reference in enumerate(ring):
-            numbers[reference.index] = stored.get(reference.index, position + 1)
+        defaults = (_neighbour_numbers([getattr(r, "neighbour", None) for r in ring])
+                    or _default_numbers([getattr(r, "joined", False) for r in ring]))
+        for reference, default in zip(ring, defaults):
+            numbers[reference.index] = stored.get(reference.index, default)
     return numbers
+
+
+def _neighbour_numbers(neighbours: "list[int | None]") -> "list[int] | None":
+    """One group per neighbouring surface, or None to keep the sides.
+
+    Only when every side has a neighbour, the loop has more than four
+    sides, and the surfaces around it make three or four groups: a face
+    framed by four surfaces is a quad whatever its corners say.
+    """
+    if len(neighbours) <= 4 or any(face is None for face in neighbours):
+        return None
+    # A side continues the run before it when it borders the same face.
+    same = [neighbours[i] == neighbours[i - 1] for i in range(len(neighbours))]
+    runs = same.count(False)
+    if not 3 <= runs <= 4:
+        return None
+    return _default_numbers(same)
+
+
+def _default_numbers(joined: list[bool]) -> list[int]:
+    """One number per side, from 1, staying the same across a joined side.
+
+    A joined first side belongs to the loop's last group: the loop is closed.
+    """
+    if not joined or all(joined):
+        return list(range(1, len(joined) + 1))
+    numbers = []
+    current = 0
+    for flag in joined:
+        if not flag:
+            current += 1
+        numbers.append(current)
+    # Sides before the first unjoined one wrap round to the last group.
+    last = current
+    return [last if number == 0 else number for number in numbers]
 
 
 def group_count_for(references: "list[SideReference]", loop: int) -> int:
@@ -592,7 +656,8 @@ def span_key_for(generator_name: str, reference: SideReference) -> str:
     if getattr(reference, "grouped", False):
         # Inside a merged group: its count is its share of the group's span
         # (`patchprep.allocate_group_segments`), so it is keyed per side.
-        return f"side:{reference.index}"
+        # "sub:", never "side:": an N-Side keys its groups "side:<position>".
+        return f"sub:{reference.index}"
     if generator_name in (constants.NGON, constants.NSIDE):
         # A count per side. For an N-Side the spoke allocation settles any
         # disagreement.
@@ -705,7 +770,7 @@ def _honours(
     """
     if spans is None:
         return True
-    if key.startswith("side:"):
+    if key.startswith(("side:", "sub:")):
         # No span for this side (an n-gon): nothing can disagree.
         return key not in spans or spans[key] == len(points) - 1
     return spans.get(span_base(key)) == len(points) - 1

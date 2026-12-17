@@ -206,6 +206,70 @@ GROUP_BUBBLE_FAULT_RATIO = 1.40
 # More segments than a dot, since a bubble is larger. See `_feathered_disc`.
 GROUP_BUBBLE_SEGMENTS = 48
 GROUP_WARNING_TEXT = (1.0, 0.72, 0.68, 1.0)
+# Arrows across a quad, between the sides that share a span.
+FLOW_ARROW_FILL = (1.0, 1.0, 1.0, 0.85)
+FLOW_ARROW_OUTLINE = (0.05, 0.05, 0.05, 0.8)
+FLOW_ARROW_WIDTH = 2.5
+FLOW_ARROW_HEAD = 11.0
+# Where the span label sits along its arrow. Off the middle: two arrows
+# cross there.
+FLOW_LABEL_AT = 0.3
+FLOW_LABEL_BACKDROP = (0.08, 0.08, 0.10, 0.85)
+FLOW_LABEL_TEXT = (1.0, 1.0, 1.0, 1.0)
+# [(world points, label)] for the face in `flow_face`, built with its
+# preview (`operators._flow_paths`). Never rebuilt per frame.
+flow_paths: "list[tuple[list[mathutils.Vector], str]]" = []
+flow_face = -1
+
+
+# Share of each arrow cut off at both ends, clear of the bubbles.
+FLOW_TRIM = 0.1
+
+
+def set_flow_paths(face_id: int, paths: "list") -> None:
+    """Keep the flow arrows of the preview just built, trimmed at both ends.
+
+    Each entry becomes (world points, label, label anchor).
+    """
+    global flow_paths, flow_face
+    kept = []
+    for points, label in paths:
+        trimmed = _trim_world(points, FLOW_TRIM)
+        if len(trimmed) >= 2:
+            kept.append((trimmed, label, _point_along(trimmed, FLOW_LABEL_AT)))
+    flow_paths = kept
+    flow_face = face_id
+
+
+def _point_along(points: "list", share: float) -> "mathutils.Vector":
+    """The point `share` of the way along a polyline, by arc length."""
+    lengths = [(b - a).length for a, b in zip(points, points[1:])]
+    goal, walked = sum(lengths) * share, 0.0
+    for a, b, length in zip(points, points[1:], lengths):
+        if walked + length >= goal and length > 0.0:
+            return a.lerp(b, (goal - walked) / length)
+        walked += length
+    return points[-1]
+
+
+def _trim_world(points: "list", share: float) -> "list":
+    """The polyline without `share` of its length at each end."""
+    lengths = [(b - a).length for a, b in zip(points, points[1:])]
+    total = sum(lengths)
+    if total <= 0.0:
+        return []
+    start, end = total * share, total * (1.0 - share)
+    out, walked = [], 0.0
+    for a, b, length in zip(points, points[1:], lengths):
+        if length > 0.0:
+            if walked <= start < walked + length:
+                out.append(a.lerp(b, (start - walked) / length))
+            if start < walked + length and walked + length < end:
+                out.append(b.copy())
+            if walked < end <= walked + length:
+                out.append(a.lerp(b, (end - walked) / length))
+        walked += length
+    return out
 GROUP_WARNING_BACKDROP = (0.10, 0.04, 0.04, 0.88)
 
 # --- the vertices a match would take ---
@@ -369,6 +433,8 @@ def keybinds_for(
         binds.append((key("copy_spans"), "Copy a patch's density"))
     # Same key as the copy: a side opens the editor, a patch is copied.
     binds.append((key("corners_edit"), "Edit corners (on a side)"))
+    if getattr(state, "show_groups", True):
+        binds.append((key("corner_toggle"), "On a number: group + (Ctrl: -)"))
     # Every commit binding, not just the first.
     for label in keymap.describe_all("commit"):
         binds.append((label, commit_label))
@@ -434,6 +500,7 @@ def _draw() -> None:
         return
 
     _draw_vertex_dots(context, state, region)
+    _draw_flow_arrows(context, state, region)
     _draw_group_bubbles(context, state, region)
     _draw_group_warning(context, state, region)
     _draw_match_points(context, state, region)
@@ -596,21 +663,27 @@ def _feathered_disc(
     """
     x, y = centre[0], centre[1]
     clear = (colour[0], colour[1], colour[2], 0.0)
-    vertices = [(x, y)]
-    colours = [colour]
     inner = radius - feather * 0.5
     outer = radius + feather * 0.5
-    for step in range(segments):
-        angle = 2.0 * math.pi * step / segments
-        cos_a, sin_a = math.cos(angle), math.sin(angle)
-        vertices.append((x + inner * cos_a, y + inner * sin_a))
-        colours.append(colour)
-    for step in range(segments):
-        angle = 2.0 * math.pi * step / segments
-        cos_a, sin_a = math.cos(angle), math.sin(angle)
-        vertices.append((x + outer * cos_a, y + outer * sin_a))
-        colours.append(clear)
+    circle = _unit_circle(segments)
+    vertices = [(x, y)]
+    vertices += [(x + inner * c, y + inner * s) for c, s in circle]
+    vertices += [(x + outer * c, y + outer * s) for c, s in circle]
+    colours = [colour] * (segments + 1) + [clear] * segments
+    return vertices, colours, list(_disc_indices(segments))
 
+
+@functools.lru_cache(maxsize=8)
+def _unit_circle(segments: int) -> "tuple[tuple[float, float], ...]":
+    """(cos, sin) around a circle, computed once per segment count."""
+    return tuple((math.cos(2.0 * math.pi * step / segments),
+                  math.sin(2.0 * math.pi * step / segments))
+                 for step in range(segments))
+
+
+@functools.lru_cache(maxsize=8)
+def _disc_indices(segments: int) -> "tuple[tuple[int, int, int], ...]":
+    """The triangles of `_feathered_disc`, computed once."""
     indices = []
     for step in range(segments):
         nxt = (step + 1) % segments
@@ -618,7 +691,7 @@ def _feathered_disc(
         # The fringe, as a quad per segment split into two triangles.
         indices.append((1 + step, 1 + segments + step, 1 + segments + nxt))
         indices.append((1 + step, 1 + segments + nxt, 1 + nxt))
-    return vertices, colours, indices
+    return tuple(indices)
 
 
 def _draw_group_bubbles(
@@ -630,11 +703,11 @@ def _draw_group_bubbles(
 
     Anchored through `sidematch.side_midpoint`, shared with the hit test.
     """
-    if state.session_phase != 'ADJUST' or not getattr(state, "corner_edit", False):
+    if state.session_phase != 'ADJUST' or not _groups_shown(state):
         return
 
     references = sidematch.active_sides()
-    if not references:
+    if len(references) < 3:
         return
 
     rv3d = context.region_data
@@ -670,6 +743,9 @@ def _draw_group_bubbles(
     gpu.state.blend_set('ALPHA')
     shader.bind()
 
+    all_vertices: "list[tuple[float, float]]" = []
+    all_colours: "list[tuple[float, float, float, float]]" = []
+    all_indices: "list[tuple[int, int, int]]" = []
     for screen, _number, colour, is_hovered, is_at_fault in bubbles:
         radius = half * (GROUP_BUBBLE_HOVER_RATIO if is_hovered else 1.0)
         rings = [(GROUP_BUBBLE_OUTLINE, radius * GROUP_BUBBLE_OUTLINE_RATIO),
@@ -685,8 +761,13 @@ def _draw_group_bubbles(
         for ring_colour, ring_radius in sorted(rings, key=lambda ring: -ring[1]):
             vertices, colours, indices = _feathered_disc(
                 screen, ring_radius, ring_colour, segments=GROUP_BUBBLE_SEGMENTS)
-            batch_for_shader(shader, 'TRIS', {"pos": vertices, "color": colours},
-                             indices=indices).draw(shader)
+            base = len(all_vertices)
+            all_vertices += vertices
+            all_colours += colours
+            all_indices += [(a + base, b + base, c + base) for a, b, c in indices]
+    # One batch for every bubble: a batch per ring cost a redraw dearly.
+    batch_for_shader(shader, 'TRIS', {"pos": all_vertices, "color": all_colours},
+                     indices=all_indices).draw(shader)
 
     gpu.state.blend_set('NONE')
 
@@ -697,6 +778,117 @@ def _draw_group_bubbles(
         label = str(number)
         width, height = blf.dimensions(font_id, label)
         blf.position(font_id, screen.x - width * 0.5, screen.y - height * 0.5, 0)
+        blf.draw(font_id, label)
+
+
+def _groups_shown(state: "state_mod.RetopPatchState") -> bool:
+    """Whether the group bubbles are on screen: editor open, or always."""
+    return (getattr(state, "corner_edit", False)
+            or getattr(state, "show_groups", True))
+
+
+def _arrow_head(
+    tip: "mathutils.Vector", back: "mathutils.Vector", size: float,
+) -> "list[tuple[float, float]]":
+    """One arrowhead triangle at `tip`, pointing away from `back`."""
+    axis = tip - back
+    if axis.length <= 0.0:
+        return []
+    axis.normalize()
+    side = type(axis)((-axis.y, axis.x))
+    base = tip - axis * size
+    return [(tip.x, tip.y),
+            tuple(base + side * size * 0.55),
+            tuple(base - side * size * 0.55)]
+
+
+def _flow_pairs(
+    state: "state_mod.RetopPatchState",
+) -> "list[tuple[list[mathutils.Vector], str, mathutils.Vector]]":
+    """The active patch's flow arrows, or [] if they belong to another."""
+    if flow_face != getattr(state, "active_face_id", -1):
+        return []
+    return flow_paths
+
+
+def _flow_shown(state: "state_mod.RetopPatchState") -> bool:
+    return (state.session_phase == 'ADJUST' and getattr(state, "show_flow", True)
+            and bool(_flow_pairs(state)))
+
+
+def _draw_flow_lines(context: bpy.types.Context, state: "state_mod.RetopPatchState") -> None:
+    """POST_VIEW: the arrows' bodies, built on the CAD surface.
+
+    Never depth-tested: the preview mesh above it would hide them.
+    """
+    if not _flow_shown(state):
+        return
+    pairs = []
+    for points, _label, _anchor in _flow_pairs(state):
+        for a, b in zip(points, points[1:]):
+            pairs += [a, b]
+    world = _as_array(pairs, cache=False)
+    gpu.state.blend_set('ALPHA')
+    # Over everything: the preview mesh sits above the CAD surface.
+    gpu.state.depth_test_set('NONE')
+    scale = max(0.5, getattr(state, "overlay_scale", 1.0))
+    _draw_line_batch(world, FLOW_ARROW_OUTLINE, FLOW_ARROW_WIDTH * scale + 2.0 * scale)
+    _draw_line_batch(world, FLOW_ARROW_FILL, FLOW_ARROW_WIDTH * scale)
+    gpu.state.blend_set('NONE')
+    gpu.state.depth_test_set('NONE')
+
+
+def _draw_flow_arrows(
+    context: bpy.types.Context,
+    state: "state_mod.RetopPatchState",
+    region: bpy.types.Region,
+) -> None:
+    """POST_PIXEL: the arrowheads and span labels of the flow arrows.
+
+    The bodies are drawn in 3D (`_draw_flow_lines`).
+    """
+    if not _flow_shown(state):
+        return
+    rv3d = context.region_data
+    if rv3d is None:
+        return
+
+    scale = max(0.5, getattr(state, "overlay_scale", 1.0))
+    head = FLOW_ARROW_HEAD * scale
+    project = functools.partial(view3d_utils.location_3d_to_region_2d, region, rv3d)
+
+    heads, labels = [], []
+    for points, label, anchor in _flow_pairs(state):
+        for tip, back in ((points[0], points[1]), (points[-1], points[-2])):
+            tip2d, back2d = project(tip), project(back)
+            if tip2d is not None and back2d is not None:
+                heads.append((tip2d, back2d))
+        at = project(anchor)
+        if at is not None:
+            labels.append((at, label))
+
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    shader.bind()
+    for colour, grow in ((FLOW_ARROW_OUTLINE, 2.0 * scale), (FLOW_ARROW_FILL, 0.0)):
+        tris = []
+        for tip2d, back2d in heads:
+            tris += _arrow_head(tip2d, back2d, head + grow)
+        if tris:
+            shader.uniform_float("color", colour)
+            batch_for_shader(shader, 'TRIS', {"pos": tris}).draw(shader)
+    gpu.state.blend_set('NONE')
+
+    font_id = 0
+    _set_font_size(font_id, FONT_SIZE * scale)
+    pad = 4.0 * scale
+    for at, label in labels:
+        width, height = blf.dimensions(font_id, label)
+        x, y = at.x - width * 0.5, at.y - height * 0.5
+        _draw_filled_rect(x - pad, y - pad, width + 2 * pad, height + 2 * pad,
+                          FLOW_LABEL_BACKDROP)
+        blf.color(font_id, *FLOW_LABEL_TEXT)
+        blf.position(font_id, x, y, 0)
         blf.draw(font_id, label)
 
 
@@ -711,7 +903,7 @@ def _draw_group_warning(
     """
     if region is None:
         return
-    if state.session_phase != 'ADJUST' or not getattr(state, "corner_edit", False):
+    if state.session_phase != 'ADJUST' or not _groups_shown(state):
         return
     message = getattr(state, "group_warning", "")
     if not message:
@@ -949,6 +1141,7 @@ def _draw_lines() -> None:
     if state.session_phase != 'ADJUST':
         return
     _draw_ring_axis_guide(state)
+    _draw_flow_lines(context, state)
     # The corner editor or the side picker, never both.
     if getattr(state, "corner_edit", False):
         _draw_corner_groups(state)

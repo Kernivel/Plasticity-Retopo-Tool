@@ -708,14 +708,17 @@ side count.
   bubbles ring red; `state.group_warning` (`refresh_group_warning`) feeds the
   panel and overlay. Sides are coloured by group number.
 - `sidematch.group_numbers` fills defaults per loop; only changes are stored
-  (`state.side_groups`). Bubble and hit test share `sidematch.side_midpoint`.
+  (`state.side_groups`). **Default by neighbour first**
+  (`_neighbour_numbers`): a loop of more than four sides, every one with a
+  neighbour, whose surfaces make 3 or 4 runs gets one group per surface.
+  Otherwise one group per side, junction pieces joined. Bubble and hit test share `sidematch.side_midpoint`.
 - **The group count picks the generator** (`_side_groups_for`, single-loop
   span patches only).
 - **The corner inside a group stays a vertex**:
   `patchprep.allocate_group_segments` splits the span by arc length, at least
   one each; the group's span is floored at its sub-side count.
 - **A match inside a group is a pin on the allocation** (`SideReference.grouped`,
-  key `side:{index}`); the span is floored at `sum(pins) + free`, and a pin set
+  key `sub:{index}`, never `side:`, which an N-Side uses per group position); the span is floored at `sum(pins) + free`, and a pin set
   that cannot fit is dropped whole. The allocation runs once
   (`_group_pins`, `group_counts`).
 - **The commit reads the same grouping** and registers one pair per group. The
@@ -725,7 +728,56 @@ side count.
   `state.ngon_group_counts` keyed by side indices (`ngon_group_key`).
   `ngon_forced_segments` feeds generation and `register_spans_for`.
   `load_patch_choices` restores both. `tests/test_ngon_side_counts.py`.
+- **An N-Side with groups**: the spoke allocation runs first, per group
+  position (`SideReference.group`), and sets each group's total.
+- **Bubbles without the editor** (`state.show_groups`, on by default): the
+  bubbles show in ADJUST and a click on one steps it (`_modal_bubbles`, which
+  takes the event only over a bubble). `toggle_corner` polls on the editor
+  or on `show_groups` in ADJUST.
+- **Every step regenerates the preview** (`toggle_corner`), editor open or
+  not. Enter and Esc still close the editor as before.
+- **Flow arrows** (`state.show_flow`): on a quad, one two-headed arrow
+  between each pair of opposite sides, labelled with the span they share as
+  built. `operators._flow_paths` builds them once per generation from the
+  **CAD sides** (copied before any match), never the retopo: the middle
+  lines of a 32x32 Coons grid, snapped to the surface and smoothed
+  (`_on_surface`). The bodies draw in POST_VIEW like the CAD edges
+  (`_draw_flow_lines`); heads and labels in POST_PIXEL.
 - `tests/test_corner_edit.py`.
+
+### Junctions inside a side
+
+Two Plasticity edges meeting mid-side (a T on the border) leave a B-rep vertex
+the angle test cannot see. The neighbours have a real corner there, so an even
+resample missed it and the weld split.
+
+- `sides.split_at_junctions` cuts a side at each junction inside it, unless a
+  piece would be under `JUNCTION_MIN_SHARE` (10%) of the side or
+  `small_side_tolerance`. Single-loop span patches only, not on arbitrary
+  (circle) corners: `_recut_arbitrary_loop` would discard the pieces.
+- Each piece after a cut is `joined` (`PreparedPatch.loops_joined`).
+  `sidematch.group_numbers` gives it the number of the side before, so the
+  side count and the generator do not change. The grouping machinery keeps
+  the junction a vertex, and each piece matches its one neighbour.
+- `state.anchor_junctions` (panel, default on). `state.patch_junctions` (-1
+  follow, 0/1) comes from the patch record (`"junctions"`): a record without
+  the key predates the cut and stays off, so a hover shows what was built and
+  its grouping indices still hold. `operators.junctions_on`.
+- A pinned piece sets its group's density (`_pinned_group_total`): the group's
+  span is seeded to the pins plus the free pieces at the matched points' real
+  density (a neighbour's sliver at the junction is not counted). Otherwise the
+  free piece takes what is left and pinches.
+- `tests/test_junction_anchors.py`.
+
+### Smoothing
+
+`state.smooth_iterations` (**Smooth**, default 0) runs
+`geometry.smooth_interior_points` after Relax. Relax only touches cells below
+`RELAX_QUALITY_TARGET`, so it caps out on rows that lean or wave without being
+badly shaped. Smooth moves every interior vertex, reprojected, boundary fixed;
+a move that flips a cell or costs its worst cell more than
+`SMOOTH_QUALITY_KEEP` is refused. Reparametrising the Coons grid per side
+(column from bottom share to top share) was tried and made no difference.
 
 ## Keys (`keymap.py`, `prefs.py`)
 

@@ -13,6 +13,11 @@ def _live_update(self: "RetopPatchState", context: bpy.types.Context) -> None:
     operators.regenerate_active_preview(context)
 
 
+def _clear_bubble(self: "RetopPatchState", context: bpy.types.Context) -> None:
+    # A hidden bubble can't stay hovered.
+    self.hovered_bubble = -1
+
+
 def _appearance_update(self: "RetopPatchState", context: bpy.types.Context) -> None:
     from . import mesh_build
     mesh_build.refresh_preview_appearance(context)
@@ -244,6 +249,14 @@ class RetopPatchState(bpy.types.PropertyGroup):
         update=_live_update,
     )
 
+    # Cut a side at each B-rep junction inside it, so a vertex lands there.
+    # See "Junctions inside a side" in CLAUDE.md.
+    anchor_junctions: bpy.props.BoolProperty(
+        name="Vertex on Junctions", default=True,
+        description="Put a vertex where another Plasticity edge meets a side, so the "
+                    "neighbouring patches can weld to it. The side count does not change",
+        update=_live_update,
+    )
     corner_angle_threshold: bpy.props.FloatProperty(
         name="Corner Angle Threshold", default=135.0, min=1.0, max=179.0,
         description="Boundary turns sharper than this (degrees) are treated as corners",
@@ -273,6 +286,15 @@ class RetopPatchState(bpy.types.PropertyGroup):
             ('Y', "Y", "Edges along the local Y axis"),
             ('Z', "Z", "Edges along the local Z axis"),
         ],
+        update=_live_update,
+    )
+    # Unconditional smoothing after Relax. See "Smoothing" in CLAUDE.md.
+    smooth_iterations: bpy.props.IntProperty(
+        name="Smooth", default=0, min=0, max=30, soft_max=16,
+        description="Smooth the interior after Relax: every interior vertex moves towards "
+                    "the average of its neighbours, on the CAD surface, boundary fixed. "
+                    "Evens out rows that bend or lean when two sides follow different "
+                    "neighbours. A move that turns a cell over is refused. 0 disables it",
         update=_live_update,
     )
     relax_iterations: bpy.props.IntProperty(
@@ -494,11 +516,26 @@ class RetopPatchState(bpy.types.PropertyGroup):
     # A sub-state of ADJUST, not a phase: it takes the mouse and the commit keys
     # while open (`operators._in_phase`).
     corner_edit: bpy.props.BoolProperty(name="Editing Corners", default=False)
+    # The group numbers, shown and clickable without opening the editor.
+    show_groups: bpy.props.BoolProperty(
+        name="Side Groups", default=True, update=_clear_bubble,
+        description="Show each side's group number while adjusting a patch. Click a "
+                    "number to step its group, Ctrl+click to step it back",
+    )
+    # Arrows across a quad, between the sides that share a span.
+    show_flow: bpy.props.BoolProperty(
+        name="Flow Arrows", default=True,
+        description="Draw an arrow between opposite sides of a quad patch, with the "
+                    "span they share. Edge loops run along these arrows",
+    )
     # The side whose group bubble is under the cursor, by flat index, or -1.
     hovered_bubble: bpy.props.IntProperty(name="Hovered Group Bubble", default=-1)
     # {side index: group number} as JSON, only for sides the user changed
     # (`sidematch.group_numbers` fills in the rest). Per patch.
     side_groups: bpy.props.StringProperty(name="Side Groups", default="")
+    # The active patch's own junction setting: -1 follows `anchor_junctions`,
+    # 0 off, 1 on. Restored from the patch's record (`load_patch_choices`).
+    patch_junctions: bpy.props.IntProperty(name="Patch Junctions", default=-1, min=-1, max=1)
     # What is wrong with the current grouping, or "" (sidematch.group_problems).
     group_warning: bpy.props.StringProperty(name="Group Warning", default="")
     # The grouping to put back on Esc.

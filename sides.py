@@ -11,6 +11,7 @@
 (`corner_method_spans`, `corner_method_ngon`).
 See "Corners come from two tests" in CLAUDE.md.
 """
+import bisect
 import math
 from typing import TYPE_CHECKING
 
@@ -205,8 +206,16 @@ def _index_at_offset(
     """The vertex roughly `offset` of arc length away from `index`."""
     n = len(cumulative) - 1
     target = (cumulative[index] + offset) % total
-    return min(range(n), key=lambda i: min(abs(cumulative[i] - target),
-                                           total - abs(cumulative[i] - target)))
+    # The nearest is beside the target, or across the wrap: a bisect,
+    # not a scan of the loop.
+    at = bisect.bisect_left(cumulative, target, 0, n)
+    candidates = sorted({(at - 1) % n, at % n, 0, n - 1})
+
+    def distance(i):
+        gap = abs(cumulative[i] - target)
+        return min(gap, total - gap)
+
+    return min(candidates, key=distance)
 
 
 def shape_turns(loop: Loop, positions: Positions) -> list[float]:
@@ -508,3 +517,60 @@ def merge_small_sides(
         sides = new_sides
 
     return sides
+
+
+# A junction splits a side only if both pieces keep at least this share of it.
+# Below that, the piece is a sliver of one segment, which costs more than the
+# vertex it pins.
+JUNCTION_MIN_SHARE = 0.1
+
+
+def split_at_junctions(
+    index_sides: list[Side],
+    loop: Loop,
+    positions: Positions,
+    neighbour_ids: list[int | None] | None,
+    min_length: float = 0.0,
+) -> tuple[list[Side], list[bool]]:
+    """Cut each side at the B-rep junctions lying inside it.
+
+    Returns (sides, joined): `joined[k]` is True when side k only continues
+    side k-1 through a junction. The grouping puts such sides back in one
+    group, so the generator sees the same side count, and the junction stays a
+    vertex (`patchprep.group_side_points`). That vertex is where the
+    neighbours put their own corner.
+
+    A junction is skipped when either piece would be shorter than
+    `min_length` or JUNCTION_MIN_SHARE of the side.
+    See "Junctions inside a side" in CLAUDE.md.
+    """
+    junctions = {loop[i] for i in detect_topological_corners(loop, neighbour_ids)}
+    if not junctions or not index_sides:
+        return [list(side) for side in index_sides], [False] * len(index_sides)
+
+    def length(a: int, b: int) -> float:
+        return (positions[b] - positions[a]).length
+
+    sides: list[Side] = []
+    joined: list[bool] = []
+    for side in index_sides:
+        walked = [0.0]
+        for a, b in zip(side, side[1:]):
+            walked.append(walked[-1] + length(a, b))
+        total = walked[-1]
+        reach = max(min_length, JUNCTION_MIN_SHARE * total)
+        cuts = []
+        last = 0.0
+        for position in range(1, len(side) - 1):
+            if side[position] not in junctions:
+                continue
+            if walked[position] - last < reach or total - walked[position] < reach:
+                continue
+            cuts.append(position)
+            last = walked[position]
+        start = 0
+        for cut in cuts + [len(side) - 1]:
+            sides.append(side[start:cut + 1])
+            joined.append(start > 0)
+            start = cut
+    return sides, joined

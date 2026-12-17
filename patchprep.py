@@ -32,7 +32,8 @@ class PreparedPatch:
     """
 
     __slots__ = ("patch", "loops_sides", "loops_corner_ids", "num_loops",
-                 "loops_neighbours", "corner_warning", "loops_corners_arbitrary")
+                 "loops_neighbours", "corner_warning", "loops_corners_arbitrary",
+                 "loops_joined")
 
     def __init__(
         self,
@@ -43,7 +44,12 @@ class PreparedPatch:
         loops_neighbours: list[list[list[int]]] | None = None,
         corner_warning: str = "",
         loops_corners_arbitrary: list[bool] | None = None,
+        loops_joined: list[list[bool]] | None = None,
     ) -> None:
+        # Per loop, per side: whether the side only continues the one before
+        # it through a junction (`sides.split_at_junctions`). The grouping
+        # joins those back.
+        self.loops_joined = [list(flags) for flags in (loops_joined or [])]
         # Per loop: whether its corners are arbitrary (the quarter points of a
         # circle). `sidematch` may move those.
         self.loops_corners_arbitrary = list(loops_corners_arbitrary or [])
@@ -87,12 +93,17 @@ def prepare_patch(
     small_side_tolerance: float,
     corner_method: str = 'BOTH',
     keep_holes: bool = False,
+    anchor_junctions: bool = False,
 ) -> PreparedPatch | None:
     """Split patch `face_id`'s boundary into sides. Returns a PreparedPatch, or
     None if the patch has no usable boundary.
 
     `keep_holes` keeps every boundary loop (n-gon fill only). Without it, a face
     with several holes comes back as its outer boundary alone.
+
+    `anchor_junctions` cuts a single-loop patch's sides at the B-rep
+    junctions inside them, so a vertex lands on each one
+    (`sides.split_at_junctions`).
     """
     analysis = patch_data.analyse(mesh)
     patch = analysis.patches.get(face_id)
@@ -114,6 +125,7 @@ def prepare_patch(
     loops_corner_ids = []
     loops_neighbours = []
     loops_arbitrary = []
+    loops_joined = []
     corner_warning = ""
     for loop in loops:
         segment_neighbours = neighbours_of_loop.get(id(loop))
@@ -130,13 +142,21 @@ def prepare_patch(
         side_indices = sides_mod.split_into_sides(
             loop, positions, angle_threshold=angle_threshold, corner_indices=corners)
         side_indices = sides_mod.merge_small_sides(side_indices, positions, small_side_tolerance)
+        joined = [False] * len(side_indices)
+        # Not a ring, and not a circle's quarter points: `sidematch` re-cuts
+        # those, and would throw the pieces away.
+        if anchor_junctions and len(loops) == 1 and not arbitrary and len(side_indices) >= 2:
+            side_indices, joined = sides_mod.split_at_junctions(
+                side_indices, loop, positions, segment_neighbours, small_side_tolerance)
+        loops_joined.append(joined)
         loops_sides.append(generators.base.resolve_side_points(side_indices, positions))
         # corner k = first vertex of side k
         loops_corner_ids.append([side[0] for side in side_indices])
         loops_neighbours.append(side_neighbours(loop, side_indices, segment_neighbours))
 
     return PreparedPatch(patch, loops_sides, loops_corner_ids, num_loops,
-                         loops_neighbours, corner_warning, loops_arbitrary)
+                         loops_neighbours, corner_warning, loops_arbitrary,
+                         loops_joined)
 
 
 def group_side_points(
