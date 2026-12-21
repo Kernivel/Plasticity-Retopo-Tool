@@ -50,6 +50,122 @@ def _is_plasticity_mesh(obj: bpy.types.Object | None) -> bool:
     return bool(obj is not None and obj.type == 'MESH' and obj.data.get("face_ids"))
 
 
+# How many committed patches `state.recent_patches` remembers.
+RECENT_PATCHES = 5
+# Largest size difference, as a ratio, for a remembered patch to apply.
+RECENT_SIZE_TOLERANCE = 1.2
+# Generators whose spans are remembered.
+RECENT_GENERATORS = (constants.QUAD, constants.TRIANGLE, constants.NSIDE)
+
+# (object name, face id) -> side lengths of its last generation, in world units.
+# Read by the commit to remember the patch.
+_last_side_lengths: dict[tuple[str, int], list[float]] = {}
+
+
+def _world_side_lengths(
+    obj: bpy.types.Object, sides: "list[list[mathutils.Vector]]",
+) -> list[float]:
+    linear = obj.matrix_world.to_3x3()
+    return [sum((linear @ (b - a)).length for a, b in zip(side, side[1:]))
+            for side in sides]
+
+
+def _patch_size(generator_name: str, lengths: list[float]) -> list[float]:
+    """What a remembered patch is compared on: the two mean sides of a quad
+    (U, V), else every side, sorted."""
+    if generator_name == constants.QUAD:
+        return [(lengths[0] + lengths[2]) / 2.0, (lengths[1] + lengths[3]) / 2.0]
+    return sorted(lengths)
+
+
+def _size_ratio(a: list[float], b: list[float]) -> float:
+    """The largest ratio between matching sizes of `a` and `b`, at least 1."""
+    if len(a) != len(b):
+        return float("inf")
+    return max((max(x, y) / max(min(x, y), 1e-12) for x, y in zip(a, b)), default=1.0)
+
+
+def _recent_patches(state: "state_mod.RetopPatchState") -> list[dict]:
+    try:
+        entries = json.loads(state.recent_patches or "[]")
+    except (TypeError, ValueError):
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def recall_recent_spans(
+    state: "state_mod.RetopPatchState",
+    generator_name: str,
+    lengths: list[float],
+) -> tuple[dict[str, int], str]:
+    """(spans, how) from the remembered patch nearest in size, or ({}, "").
+
+    A quad is tried as it is and turned a quarter, which swaps U and V.
+    Nothing applies above `RECENT_SIZE_TOLERANCE`. Configurable in the UI.
+    """
+    if not getattr(state, "reuse_recent_patches", True) or generator_name not in RECENT_GENERATORS:
+        return {}, ""
+    size = _patch_size(generator_name, lengths)
+    best = (RECENT_SIZE_TOLERANCE, {}, "")
+    for entry in _recent_patches(state):
+        if entry.get("generator") != generator_name:
+            continue
+        spans = entry.get("spans", {})
+        tries = [(size, spans, "")]
+        if generator_name == constants.QUAD:
+            tries.append((size[::-1], {"span_u": spans.get("span_v"),
+                                       "span_v": spans.get("span_u")}, ", U/V swapped"))
+        for compared, applied, note in tries:
+            ratio = _size_ratio(compared, entry.get("size", []))
+            if ratio <= best[0]:
+                best = (ratio, applied, note)
+    ratio, spans, note = best
+    spans = {k: v for k, v in spans.items() if isinstance(v, int) and v >= 1}
+    if not spans:
+        return {}, ""
+    return spans, f"spans from a recent patch ({(ratio - 1.0):.0%} apart{note})"
+
+
+def remember_recent_patch(
+    state: "state_mod.RetopPatchState",
+    generator_name: str,
+    lengths: list[float],
+    spans: dict[str, int],
+) -> None:
+    """Put a committed patch first in `state.recent_patches`.
+
+    One of the same size is replaced. The list is cut at `RECENT_PATCHES`.
+    """
+    if generator_name not in RECENT_GENERATORS or not lengths:
+        return
+    size = _patch_size(generator_name, lengths)
+    kept = [entry for entry in _recent_patches(state)
+            if not (entry.get("generator") == generator_name
+                    and _size_ratio(size, entry.get("size", [])) <= 1.02)]
+    entry = {"generator": generator_name, "size": size, "spans": spans}
+    state.recent_patches = json.dumps([entry] + kept[:RECENT_PATCHES - 1])
+
+
+def _with_recent_spans(
+    state: "state_mod.RetopPatchState",
+    obj: bpy.types.Object,
+    face_id: int,
+    generator_name: str,
+    sides: "list[list[mathutils.Vector]]",
+    defaults: dict[str, int],
+    committed: bool,
+) -> dict[str, int]:
+    """`defaults` with a recent patch's spans over them, for an uncommitted patch.
+
+    Records the side lengths for the commit, and the note in `state.recent_note`.
+    """
+    lengths = _world_side_lengths(obj, sides)
+    _last_side_lengths[(obj.name, face_id)] = lengths
+    spans, how = ({}, "") if committed else recall_recent_spans(state, generator_name, lengths)
+    _set_if_changed(state, "recent_note", how)
+    return {**defaults, **spans}
+
+
 def _propagated_defaults(
     obj: bpy.types.Object,
     generator: generators.base.Generator,
@@ -702,6 +818,8 @@ def _generate_for_face(
         num_sides = len(generation_input)
         defaults = state_mod.scale_default_spans(
             state, generator.default_spans(generation_input))
+        defaults = _with_recent_spans(state, obj, face_id, generator.name,
+                                      generation_input, defaults, committed)
         defaults, propagated = _propagated_defaults(obj, generator, corner_source_ids, defaults)
     else:
         generation_input = prepared.sides
@@ -709,6 +827,8 @@ def _generate_for_face(
         # Resolution first, then propagation: a propagated span is never scaled.
         defaults = state_mod.scale_default_spans(
             state, generator.default_spans(generation_input))
+        defaults = _with_recent_spans(state, obj, face_id, generator.name,
+                                      generation_input, defaults, committed)
         defaults, propagated = _propagated_defaults(obj, generator, corner_source_ids, defaults)
 
     # A committed patch comes back with its committed spans, which beat both
@@ -2811,6 +2931,11 @@ class RETOP_OT_commit_patch(bpy.types.Operator):
             junctions=junctions_on(state))
         if prepared is not None:
             register_spans_for(context, source_obj, prepared)
+        remember_recent_patch(
+            state, state.generator_name,
+            _last_side_lengths.get((source_obj.name, face_id), []),
+            {"span_u": state.span_u, "span_v": state.span_v}
+            if state.generator_name == constants.QUAD else {"span": state.span})
 
         # Clearing active_face_id sends the session back to picking.
         state.active_face_id = -1

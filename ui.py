@@ -265,6 +265,8 @@ def _draw_active_patch(
 
     if state.generator_note:
         box.label(text=state.generator_note, icon='INFO')
+    if state.recent_note:
+        box.label(text=state.recent_note.capitalize(), icon='RECOVER_LAST')
 
     if state.corner_warning:
         warn = box.column(align=True)
@@ -489,6 +491,7 @@ def _draw_tab_patch(
         col = body.column()
         col.prop(state, "auto_match_neighbours")
         col.prop(state, "match_margin")
+        col.prop(state, "reuse_recent_patches")
 
     body = _section(layout, state, "show_ngon_settings", "N-gon Mode", icon=NGON_ICON)
     if body:

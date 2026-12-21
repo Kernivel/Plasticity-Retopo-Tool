@@ -637,6 +637,14 @@ class RetopPatchState(bpy.types.PropertyGroup):
         name="Hand-edit Return Phase", default="")
     # The object `retop.copy_retopology` remembered.
     clipboard_object: bpy.props.StringProperty(name="Copied Retopology", default="")
+    # The last committed patches, as JSON (`operators.remember_recent_patch`).
+    recent_patches: bpy.props.StringProperty(name="Recent Patches", default="")
+    recent_note: bpy.props.StringProperty(name="Recent Patch Note", default="")
+    reuse_recent_patches: bpy.props.BoolProperty(
+        name="Reuse Recent Spans", default=True,
+        description="Start a new patch with the spans of one of the last five committed, "
+                    "when one has about the same size. U and V are swapped when that fits better",
+    )
 
     # --- symmetry (see mesh_build.set_mirror_axes) ---
     #

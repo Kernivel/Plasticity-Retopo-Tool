@@ -557,9 +557,10 @@ state.session_phase = 'PATCH'
 # with only a snapshot to put them back, and Edit Mode discards writes to it on
 # exit). Shift+Click is not here: surfaces are added to a patch once it is
 # open, so the adjust hints carry it. R-Click commits the hovered patch as is.
+# Ctrl+C / Ctrl+V copy the retopology between look-alike objects.
 check("patch phase overlay shows its own binds",
       [k for k, _a in pr.overlay.keybinds_for(state)]
-      == ["Click", "R-Click", "Tab", "Alt+X", "E", "V", "Esc"],
+      == ["Click", "R-Click", "Tab", "Ctrl+C / Ctrl+V", "Alt+X", "E", "V", "Esc"],
       str(pr.overlay.keybinds_for(state)))
 
 # ---------------------------------------------------------------------------

@@ -687,6 +687,24 @@ lies along (`_border_along`, probing quarter points, never ends); a border is
 cracked when both rows cover `CRACK_COVERAGE`. The CAD edge is drawn dashed.
 `tests/test_cracks.py`.
 
+### Recent patches
+
+The last `RECENT_PATCHES` (5) commits are remembered in `state.recent_patches`
+(JSON: generator, size, spans) by `remember_recent_patch`. A new patch of the
+same generator within `RECENT_SIZE_TOLERANCE` of one starts with its spans
+(`recall_recent_spans`, via `_with_recent_spans`). Quad, Triangle and N-Side.
+
+- **Compared on size, never on ids**: a quad on its two mean sides (U, V),
+  tried turned a quarter too (U and V swapped); other generators on their
+  sorted side lengths. Lengths are in world units, so it works across objects.
+- **Order**: resolution, then a recent patch, then propagation, then the
+  committed spans, then matches. A committed patch is never overridden.
+- **The side lengths of the last generation** are kept in
+  `operators._last_side_lengths` for the commit to record.
+- `state.reuse_recent_patches` (Neighbour Matching section) turns it off;
+  `state.recent_note` tells the panel which entry applied.
+- `tests/test_recent_patches.py`.
+
 ### Copying density
 
 `Ctrl`+click a committed patch in `ADJUST` copies its spans, only between
