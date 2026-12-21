@@ -17,6 +17,7 @@ from . import overlay
 from . import patchprep
 from . import sidematch
 from . import state as state_mod
+from . import transfer
 from . import tweak
 
 # Whether a session modal is actually listening. Session state lives in the
@@ -1304,7 +1305,7 @@ def side_bubble_under_cursor(context: bpy.types.Context, event: bpy.types.Event)
     """Flat index of the side whose group bubble the cursor is on, or -1.
 
     A point-in-disc test, with the same anchor and radius as the drawing
-    (`sidematch.side_midpoint`, `overlay.GROUP_BUBBLE_SIZE`). The nearest wins
+    (`sidematch.side_midpoint`, `overlay.group_bubble_radius`). The nearest wins
     when two overlap.
     """
     region, rv3d = viewport_region(context)
@@ -1312,7 +1313,7 @@ def side_bubble_under_cursor(context: bpy.types.Context, event: bpy.types.Event)
         return -1
 
     state = context.scene.plasticity_retop
-    radius = overlay.GROUP_BUBBLE_SIZE * max(0.5, state.overlay_scale) / 2.0
+    radius = overlay.group_bubble_radius(state)
     mouse = mathutils.Vector((event.mouse_x - region.x, event.mouse_y - region.y))
 
     best_index = -1
@@ -3648,6 +3649,105 @@ class RETOP_OT_reread_patches(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _selected_sources(context: bpy.types.Context) -> list[bpy.types.Object]:
+    """Plasticity objects of the selection, active first, `<X>_Retop` read as X."""
+    found = []
+    for obj in [context.active_object, *context.selected_objects]:
+        if obj is None or obj.type != 'MESH':
+            continue
+        source = mesh_build.source_object_for_result(obj) or obj
+        if "face_ids" in source.data and source not in found:
+            found.append(source)
+    return found
+
+
+def _copy_paste_allowed(context: bpy.types.Context) -> bool:
+    """Object Mode, and no patch open: a paste rewrites the result mesh."""
+    state = context.scene.plasticity_retop
+    return (context.mode == 'OBJECT'
+            and not (state.session_phase == 'ADJUST' and session_is_running()))
+
+
+class RETOP_OT_copy_retopology(bpy.types.Operator):
+    """Remember the selected object's retopology, to paste on look-alikes."""
+    bl_idname = "retop.copy_retopology"
+    bl_label = "Copy Retopology"
+    bl_description = ("Remember the active object's retopology, to paste it onto other objects "
+                      "of the same shape")
+    bl_options = {'REGISTER'}
+
+    from_key: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        if not _copy_paste_allowed(context):
+            return False
+        sources = _selected_sources(context)
+        return bool(sources) and bool(mesh_build.committed_face_ids(sources[0]))
+
+    def invoke(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
+        if self.from_key and not _global_keys_live(context):
+            return {'PASS_THROUGH'}  # Blender's own Ctrl+C
+        return self.execute(context)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        source = _selected_sources(context)[0]
+        context.scene.plasticity_retop.clipboard_object = source.name
+        self.report({'INFO'}, f"Copied the retopology of '{source.name}'")
+        return {'FINISHED'}
+
+
+class RETOP_OT_paste_retopology(bpy.types.Operator):
+    """Paste the copied retopology onto every selected object of that shape."""
+    bl_idname = "retop.paste_retopology"
+    bl_label = "Paste Retopology"
+    bl_description = ("Paste the copied retopology onto the selected objects. Each is matched to "
+                      "the copied object's shape, whatever its position, rotation and scale. "
+                      "Patches already there are replaced")
+    bl_options = {'REGISTER'}
+
+    from_key: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        if not _copy_paste_allowed(context):
+            return False
+        copied = bpy.data.objects.get(context.scene.plasticity_retop.clipboard_object)
+        return copied is not None and any(t != copied for t in _selected_sources(context))
+
+    def invoke(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
+        if self.from_key and not _global_keys_live(context):
+            return {'PASS_THROUGH'}  # Blender's own Ctrl+V
+        return self.execute(context)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        state = context.scene.plasticity_retop
+        copied = bpy.data.objects.get(state.clipboard_object)
+        targets = [t for t in _selected_sources(context) if t != copied]
+        done, refused = [], []
+        for target in targets:
+            try:
+                done.append(transfer.paste_retopology(context, copied, target))
+            except ValueError as error:
+                refused.append(str(error))
+        for line in done + refused:
+            print(f"[Plasticity Retop] {line}")
+        entered = bpy.data.objects.get(state.session_object_name)
+        if entered is not None:
+            update_committed_count(context, entered)
+        if done:
+            mesh_build.refresh_result_appearance(context)
+            push_undo("Retop: paste retopology")
+        if not done:
+            self.report({'WARNING'}, refused[0] if refused else "Nothing to paste onto")
+            return {'CANCELLED'}
+        summary = done[0] if len(done) == 1 else f"Pasted onto {len(done)} objects"
+        if refused:
+            summary += f" — {len(refused)} refused: {refused[0]}"
+        self.report({'WARNING'} if refused else {'INFO'}, summary)
+        return {'FINISHED'}
+
+
 class RETOP_OT_toggle_see_through(bpy.types.Operator):
     bl_idname = "retop.toggle_see_through"
     bl_label = "Retopo Through Meshes"
@@ -4430,6 +4530,8 @@ CLASSES = (
     RETOP_OT_mirror,
     RETOP_OT_apply_mirror,
     RETOP_OT_reread_patches,
+    RETOP_OT_copy_retopology,
+    RETOP_OT_paste_retopology,
     RETOP_OT_toggle_see_through,
     RETOP_OT_local_view,
     RETOP_OT_nudge_span,

@@ -83,6 +83,11 @@ ACTIONS: tuple[tuple[str, str, str, str, dict[str, object], list[dict[str, objec
     # `V`, never another `X` combination: `X` is already taken twice.
     ("see_through", "Retopo X-ray", GLOBAL, "retop.toggle_see_through", {},
      [_b('V')]),
+    # `from_key` passes the key back to Blender's copy buffer outside a session.
+    ("copy_retopo", "Copy retopology", GLOBAL, "retop.copy_retopology",
+     {"from_key": True}, [_b('C', ctrl=True)]),
+    ("paste_retopo", "Paste retopology", GLOBAL, "retop.paste_retopology",
+     {"from_key": True}, [_b('V', ctrl=True)]),
 )
 
 ACTION_IDS = tuple(entry[0] for entry in ACTIONS)

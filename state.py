@@ -522,6 +522,14 @@ class RetopPatchState(bpy.types.PropertyGroup):
         description="Show each side's group number while adjusting a patch. Click a "
                     "number to step its group, Ctrl+click to step it back",
     )
+    bubble_scale: bpy.props.FloatProperty(
+        name="Bubble Size", default=0.75, min=0.4, max=2.0,
+        description="Size of the side group bubbles",
+    )
+    guide_opacity: bpy.props.FloatProperty(
+        name="Bubble & Arrow Opacity", default=0.1, min=0.1, max=1.0, subtype='FACTOR',
+        description="Opacity of the side group bubbles and the flow arrows. The bubble under the cursor is opaque",
+    )
     # Arrows across a quad, between the sides that share a span.
     show_flow: bpy.props.BoolProperty(
         name="Flow Arrows", default=True,
@@ -627,6 +635,8 @@ class RetopPatchState(bpy.types.PropertyGroup):
         name="Hand-edit Source Object", default="")
     tweak_return_phase: bpy.props.StringProperty(
         name="Hand-edit Return Phase", default="")
+    # The object `retop.copy_retopology` remembered.
+    clipboard_object: bpy.props.StringProperty(name="Copied Retopology", default="")
 
     # --- symmetry (see mesh_build.set_mirror_axes) ---
     #

@@ -619,6 +619,10 @@ def _draw_tab_display(
                            "result_wire_opacity", "Opacity")
         _toggle_with_value(col, state, "highlight_all_results",
                            "inactive_result_alpha", "Alpha")
+        col = body.column(align=True)
+        col.prop(state, "overlay_scale", text="Hint Size")
+        col.prop(state, "bubble_scale", text="Bubble Size")
+        col.prop(state, "guide_opacity", text="Bubble & Arrow Opacity")
 
     _draw_cad_display(layout, state)
 
@@ -694,6 +698,11 @@ def _draw_tab_output(
     sub_sharp.operator("retop.reset_sharp_edges", icon='LOOP_BACK')
     body.prop(state, "mirror_source_collections")
     body.operator("retop.reread_patches", icon='FILE_REFRESH')
+    row = body.row(align=True)
+    row.operator("retop.copy_retopology", text="Copy", icon='COPYDOWN')
+    row.operator("retop.paste_retopology", text="Paste", icon='PASTEDOWN')
+    if state.clipboard_object:
+        body.label(text=f"Copied: {state.clipboard_object}")
 
 
 def _draw_tab_settings(
@@ -706,7 +715,6 @@ def _draw_tab_settings(
     body.label(text="Keybinds", icon='EVENT_A')
     body.operator("retop.open_keymap_prefs", text="Edit Keybinds…",
                   icon='PREFERENCES')
-    body.prop(state, "overlay_scale", text="Hint Size")
     body.prop(state, "local_view_include_retop",
               text=f"Keep Retopo in Isolate ({keymap.describe('local_view')})")
 

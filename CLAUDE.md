@@ -181,6 +181,7 @@ vertex with two outgoing boundary half-edges keeps both.
 | `keymap.py` | keybind declarations and live-item lookup; a leaf |
 | `prefs.py` | addon preferences: Blender's own keymap rows |
 | `tweak.py` | the Edit Mode round trip |
+| `transfer.py` | copying a retopology onto an object of the same shape |
 | `operators.py` | the session modal and every operator |
 | `overlay.py` | draw handlers: hints, dots, side highlight, CAD lines |
 | `state.py` | scene properties; span props regenerate on update |
@@ -806,6 +807,32 @@ preferences page (`RETOP_OT_open_keymap_prefs`).
 - **The registry keys on the action id**, since two actions can share an
   operator (`retop.nudge_span` with `delta`).
 
+## Copying a retopology (`transfer.py`)
+
+`Ctrl+C` on an object remembers it (`state.clipboard_object`); `Ctrl+V` pastes
+its retopology onto every selected Plasticity object. Both are `GLOBAL` with
+`from_key`: outside a session `invoke` passes the key back to Blender's copy
+buffer. Panel buttons in the Output tab. Refused in `ADJUST`.
+
+- **The transform comes from the shape, never the object.** Copies share an
+  origin and differ in their vertices. `transfer.register` takes the scale
+  from the surface areas, tries every principal-axis frame turned by `TURNS`
+  about each axis, and refines the best `REFINED` by a symmetric ICP
+  (similarity, no reflection).
+- **Every CAD surface gets the same share of samples.** By area, a small
+  engraving (a screw's recess) is lost in the tessellation noise of the big
+  faces and the turn about the axis comes out wrong.
+- **Above `MAX_DEVIATION_RATIO` of the diagonal is refused**: a different
+  screw still registers to about 1%.
+- **Patches are renamed by an area vote** of moved source polygons
+  (`_surface_map`). The source is reconciled first: its tags may be stale.
+- **Vertices land on the target exactly.** A corner (`retop_source_vid`) takes
+  the target vertex it maps to (`CORNER_REACH`), the rest are projected onto
+  their patches, alternating between them on a border (`_snap`).
+- **A paste replaces the target's faces with the same ids** and welds like a
+  commit. Settings and span registry are carried over, renamed.
+- `tests/test_transfer.py`.
+
 ## The bridge's panel (`bridge.py`)
 
 The bridge's panel is drawn in a Retop tab so Refresh is at hand.
@@ -912,7 +939,7 @@ and delete, neighbour matching (automatic and pinned, partial, closed rims,
 multi-side rings, several on one N-Side), crack report, copying density, side
 grouping, composite patches with detail flattening, quick commit, source
 watcher, CAD overlays, patch debug display, hand-edit round trip, symmetry,
-real keymap items, the bridge panel.
+real keymap items, the bridge panel, copying a retopology onto a look-alike.
 
 Not yet: box-selecting surfaces; Ring corner matching and span propagation into
 a ring (loops paired by arc length, so a very different hole distorts the

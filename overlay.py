@@ -718,8 +718,9 @@ def _draw_group_bubbles(
     at_fault, _message = sidematch.group_problems(references, numbers)
     hovered = getattr(state, "hovered_bubble", -1)
 
-    scale = max(0.5, getattr(state, "overlay_scale", 1.0))
-    half = GROUP_BUBBLE_SIZE * scale / 2.0
+    half = group_bubble_radius(state)
+    scale = half * 2.0 / GROUP_BUBBLE_SIZE
+    opacity = getattr(state, "guide_opacity", 1.0)
 
     # Gathered first, so the hovered one draws last.
     bubbles = []
@@ -758,7 +759,9 @@ def _draw_group_bubbles(
                              radius * GROUP_BUBBLE_HOVER_RING_RATIO))
         # Largest first: each smaller disc covers the middle of the one under it,
         # leaving a ring.
+        alpha = 1.0 if is_hovered else opacity
         for ring_colour, ring_radius in sorted(rings, key=lambda ring: -ring[1]):
+            ring_colour = (*ring_colour[:3], ring_colour[3] * alpha)
             vertices, colours, indices = _feathered_disc(
                 screen, ring_radius, ring_colour, segments=GROUP_BUBBLE_SEGMENTS)
             base = len(all_vertices)
@@ -773,12 +776,19 @@ def _draw_group_bubbles(
 
     font_id = 0
     _set_font_size(font_id, GROUP_BUBBLE_FONT * scale)
-    blf.color(font_id, *GROUP_BUBBLE_TEXT)
-    for screen, number, _colour, _is_hovered, _is_at_fault in bubbles:
+    for screen, number, _colour, is_hovered, _is_at_fault in bubbles:
+        blf.color(font_id, *GROUP_BUBBLE_TEXT[:3],
+                  GROUP_BUBBLE_TEXT[3] * (1.0 if is_hovered else opacity))
         label = str(number)
         width, height = blf.dimensions(font_id, label)
         blf.position(font_id, screen.x - width * 0.5, screen.y - height * 0.5, 0)
         blf.draw(font_id, label)
+
+
+def group_bubble_radius(state: "state_mod.RetopPatchState") -> float:
+    """Screen radius of a group bubble, shared by the drawing and the hit test."""
+    return (GROUP_BUBBLE_SIZE * max(0.5, getattr(state, "overlay_scale", 1.0))
+            * getattr(state, "bubble_scale", 1.0) / 2.0)
 
 
 def _groups_shown(state: "state_mod.RetopPatchState") -> bool:
@@ -811,6 +821,13 @@ def _flow_pairs(
     return flow_paths
 
 
+def _faded(
+    colour: "tuple[float, float, float, float]", state: "state_mod.RetopPatchState",
+) -> "tuple[float, float, float, float]":
+    """`colour` with its alpha scaled by `guide_opacity` (configurable in the UI)."""
+    return (*colour[:3], colour[3] * getattr(state, "guide_opacity", 1.0))
+
+
 def _flow_shown(state: "state_mod.RetopPatchState") -> bool:
     return (state.session_phase == 'ADJUST' and getattr(state, "show_flow", True)
             and bool(_flow_pairs(state)))
@@ -832,8 +849,9 @@ def _draw_flow_lines(context: bpy.types.Context, state: "state_mod.RetopPatchSta
     # Over everything: the preview mesh sits above the CAD surface.
     gpu.state.depth_test_set('NONE')
     scale = max(0.5, getattr(state, "overlay_scale", 1.0))
-    _draw_line_batch(world, FLOW_ARROW_OUTLINE, FLOW_ARROW_WIDTH * scale + 2.0 * scale)
-    _draw_line_batch(world, FLOW_ARROW_FILL, FLOW_ARROW_WIDTH * scale)
+    _draw_line_batch(world, _faded(FLOW_ARROW_OUTLINE, state),
+                     FLOW_ARROW_WIDTH * scale + 2.0 * scale)
+    _draw_line_batch(world, _faded(FLOW_ARROW_FILL, state), FLOW_ARROW_WIDTH * scale)
     gpu.state.blend_set('NONE')
     gpu.state.depth_test_set('NONE')
 
@@ -875,7 +893,7 @@ def _draw_flow_arrows(
         for tip2d, back2d in heads:
             tris += _arrow_head(tip2d, back2d, head + grow)
         if tris:
-            shader.uniform_float("color", colour)
+            shader.uniform_float("color", _faded(colour, state))
             batch_for_shader(shader, 'TRIS', {"pos": tris}).draw(shader)
     gpu.state.blend_set('NONE')
 
@@ -886,8 +904,8 @@ def _draw_flow_arrows(
         width, height = blf.dimensions(font_id, label)
         x, y = at.x - width * 0.5, at.y - height * 0.5
         _draw_filled_rect(x - pad, y - pad, width + 2 * pad, height + 2 * pad,
-                          FLOW_LABEL_BACKDROP)
-        blf.color(font_id, *FLOW_LABEL_TEXT)
+                          _faded(FLOW_LABEL_BACKDROP, state))
+        blf.color(font_id, *_faded(FLOW_LABEL_TEXT, state))
         blf.position(font_id, x, y, 0)
         blf.draw(font_id, label)
 

@@ -349,8 +349,20 @@ GLOBAL_POLLS = {
     "see_through": bpy.ops.retop.toggle_see_through.poll,
     "local_view": bpy.ops.retop.local_view.poll,
 }
+# Copy and paste keep their poll for the panel buttons; their keys pass
+# Ctrl+C / Ctrl+V back to Blender from `invoke` instead.
+PASSED_BACK = {"copy_retopo": pr.operators.RETOP_OT_copy_retopology,
+               "paste_retopo": pr.operators.RETOP_OT_paste_retopology}
+state.session_active = False
+for action_id, op_class in PASSED_BACK.items():
+    stub = type("Stub", (), {"from_key": True})()
+    check(f"{action_id} hands its key back with no session",
+          km.properties_of(action_id) == {"from_key": True}
+          and op_class.invoke(stub, bpy.context, None) == {'PASS_THROUGH'})
+
 check("every GLOBAL action is tested here",
-      {a for a in km.ACTION_IDS if km.scope_of(a) == km.GLOBAL} == set(GLOBAL_POLLS),
+      {a for a in km.ACTION_IDS if km.scope_of(a) == km.GLOBAL}
+      == set(GLOBAL_POLLS) | set(PASSED_BACK),
       sorted(a for a in km.ACTION_IDS if km.scope_of(a) == km.GLOBAL))
 
 state.session_active = False
