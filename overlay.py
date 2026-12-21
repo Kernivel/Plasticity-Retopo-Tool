@@ -338,6 +338,9 @@ def keybinds_for(
                    + ("on" if getattr(state, "result_see_through", True) else "off"))
     # The mirrored axes live on the modifier: the panel shows them, not this.
     mirror = (key("mirror"), "Mirror X/Y/Z")
+    # Acts on the selection: the entered object, or any selected in OBJECT.
+    copy_paste = (f"{key('copy_retopo')} / {key('paste_retopo')}",
+                  "Copy / paste retopology")
     cad_edges = (key("cad_edges"), "Plasticity edges: "
                  + ("on" if getattr(state, "show_cad_edges", False) else "off"))
 
@@ -346,6 +349,7 @@ def keybinds_for(
             ("Click", "Enter object"),
             # Opens the selected object's retopology in Edit Mode.
             (key("hand_edit"), "Hand-edit mesh"),
+            copy_paste,
             cad_edges,
             see_through,
             (key("back"), "End session"),
@@ -366,6 +370,7 @@ def keybinds_for(
             ("Click", "Re-edit patch" if hover_committed else "Pick surface"),
             (key("quick_commit"), "Commit as previewed"),
             (key("hand_edit"), "Hand-edit mesh"),
+            copy_paste,
             # Ctrl+Z is not listed: it is Blender's own key.
             mirror,
             cad_edges,
