@@ -80,6 +80,7 @@ The committed mesh: symmetry, shading, collections.
 | **Sharp Edge Angle** | 30° | An edge is creased only when its two faces belong to **different patches** *and* their normals differ by more than this. One patch is one CAD surface, so an angle-only rule would crease a curved patch's own interior |
 | **Mirror Inbox Collections** | on | File `<Object>_Retop` under a `Retop` tree mirroring the bridge's Inbox hierarchy |
 | **Re-read Patches** | | For faces made outside the addon, by an applied modifier or a duplicate |
+| **Relink Retopologies** | | Rename every `<Object>_Retop` after the Plasticity object it belongs to. This is done automatically after a Refresh |
 
 Shading is re-applied after **every** commit and every delete, not just the
 first. Sharpness is a property of the border *between* patches, so a new
@@ -144,5 +145,5 @@ reload.
 | *N-gon: not a flat face* | On the greyed-out N-gon button. The patch is a bevel or a fillet: one face would be a flat lid over it |
 | *N boundary loops* | More than two. A flat face is filled as an [n-gon](../guide/ngon.md) so its holes survive; one that is not flat gets its outer boundary alone, and the warning names the reason |
 | *N matches outvoted* | Two sides wanted different counts along the same span. See [matching](../guide/matching.md#a-grid-cannot-honour-two-counts-in-one-direction) |
-| *Orphan result object* | A `<X>_Retop` whose source no longer exists — usually a rename or a re-import |
+| *Retopology with no source object* | The CAD object is hidden or deleted in Plasticity. The retopology is linked again when a Refresh brings the object back |
 | *Session active with no modal* | A reload or a crash left the state set. The panel offers a reset |

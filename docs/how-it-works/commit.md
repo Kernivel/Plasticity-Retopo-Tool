@@ -10,12 +10,7 @@ Committed geometry is written into a second object named **`<Source>_Retop`**,
 filed under a `Retop` collection that mirrors the Inbox hierarchy the bridge
 built.
 
-!!! warning "The name is the link"
-
-    Everything resolves through `<Source>_Retop`. Rename or re-import the CAD
-    object and its retopology becomes unreachable — a session on the new name
-    starts a *second* result mesh that overlaps the first. The panel says so
-    rather than letting it look like a broken re-edit.
+If a Refresh renames the CAD object, the result mesh is renamed with it.
 
 The commit reads the preview's **base** mesh. The offset that keeps the preview
 and the result off the CAD surface is a Displace modifier, never baked, so what

@@ -25,6 +25,7 @@ import bmesh
 import mathutils
 import json
 import math
+import re
 
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,10 @@ CommittedMap = dict[int, list[mathutils.Vector]]
 
 PREVIEW_OBJ_NAME = "RetopPreview"
 RESULT_NAME_SUFFIX = "_Retop"
+# A result's name, with the `.001` Blender adds when the name is taken.
+_RESULT_NAME = re.compile(rf"^(.+){RESULT_NAME_SUFFIX}(\.\d{{3,}})?$")
+# "<filename>:<plasticity_id>" of the source, on the result object (`relink`).
+SOURCE_KEY_PROP = "retop_source_key"
 OFFSET_MODIFIER_NAME = "RetopPreviewOffset"
 RESULT_OFFSET_MODIFIER_NAME = "RetopResultOffset"
 # Lift per unit of `result_offset_factor`, as a share of the source's diagonal.
@@ -81,6 +86,21 @@ NO_PATCH = -1
 
 def result_object_name_for(source_obj: bpy.types.Object) -> str:
     return f"{source_obj.name}{RESULT_NAME_SUFFIX}"
+
+
+def source_key(obj: bpy.types.Object) -> str:
+    """The identity Plasticity gives an object, or "" without one."""
+    plasticity_id = obj.get("plasticity_id")
+    if not plasticity_id:
+        return ""
+    return f"{obj.get('plasticity_filename', '')}:{plasticity_id}"
+
+
+def stamp_source(result_obj: bpy.types.Object, source_obj: bpy.types.Object) -> None:
+    """Record on the result which source it belongs to. Written only on change."""
+    key = source_key(source_obj)
+    if key and result_obj.get(SOURCE_KEY_PROP) != key:
+        result_obj[SOURCE_KEY_PROP] = key
 
 
 def _span_key(corner_a: int, corner_b: int) -> str:
@@ -1592,6 +1612,7 @@ def ensure_result_object(
     result_name = result_object_name_for(source_obj)
     result_obj = bpy.data.objects.get(result_name)
     if result_obj is not None:
+        stamp_source(result_obj, source_obj)
         # File it under the mirrored hierarchy if it still sits at the top.
         place_result_object(context, result_obj, source_obj, only_if_unplaced=True)
         return result_obj
@@ -1601,6 +1622,7 @@ def ensure_result_object(
     mesh = bpy.data.meshes.new(result_name)
     result_obj = bpy.data.objects.new(result_name, mesh)
     coll.objects.link(result_obj)
+    stamp_source(result_obj, source_obj)
     result_obj.matrix_world = mathutils.Matrix.Identity(4)
     mesh.materials.append(_create_material(RESULT_MATERIAL_NAME))
     # The emphasized look is only on while a session is open on this object.
@@ -1725,11 +1747,19 @@ def iter_result_objects(context: bpy.types.Context) -> list[bpy.types.Object]:
     return [o for o in coll.all_objects if o.name.endswith(RESULT_NAME_SUFFIX)]
 
 
+def all_result_objects() -> list[bpy.types.Object]:
+    """`iter_result_objects`, plus those Blender suffixed with `.001`."""
+    coll = bpy.data.collections.get(COLLECTION_NAME)
+    if coll is None:
+        return []
+    return [o for o in coll.all_objects if o.type == 'MESH' and _RESULT_NAME.match(o.name)]
+
+
 def orphan_result_objects(context: bpy.types.Context) -> list[bpy.types.Object]:
     """Retopology meshes whose source object no longer exists under that name.
     Everything resolves through `<Source>_Retop`, so the panel reports them.
     """
-    return [o for o in iter_result_objects(context)
+    return [o for o in all_result_objects()
             if source_object_for_result(o) is None and len(o.data.polygons) > 0]
 
 

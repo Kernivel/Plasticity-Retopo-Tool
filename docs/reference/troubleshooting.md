@@ -100,10 +100,8 @@ The panel names the result mesh this session writes to, with its face and patch
 count, while you are picking surfaces. If it says it could not find the faces to
 remove, the retopology you can see does **not** belong to that mesh.
 
-Usually that means the source object was renamed or re-imported, so a session on
-the new name started a *second* result mesh. Everything resolves through
-`<Source>_Retop`, and the panel flags an orphan result object rather than letting
-it look like a broken re-edit.
+Use the "Relink Retopologies" button in the Output tab. It renames every
+retopology after the CAD object it belongs to.
 
 ## The panel is dead / the session eats my clicks
 

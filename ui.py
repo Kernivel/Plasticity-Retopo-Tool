@@ -164,9 +164,11 @@ def _draw_warnings(
         warn.alert = True
         warn.label(text="Retopology with no source object", icon='ERROR')
         for orphan in orphans[:4]:
-            missing = orphan.name[:-len(mesh_build.RESULT_NAME_SUFFIX)]
-            warn.label(text=f"{orphan.name} — '{missing}' is gone")
-        warn.label(text="Rename it to <YourObject>_Retop to re-edit it.")
+            warn.label(text=orphan.name)
+        for line in _wrapped("Its object is hidden or deleted in Plasticity. It links "
+                             "again when a Refresh brings the object back."):
+            warn.label(text=line)
+        warn.operator("retop.relink_results", icon='LINKED')
 
     # In a hand-edit the active object is the result mesh on purpose.
     if context.scene.plasticity_retop.session_phase == 'TWEAK':
@@ -701,6 +703,7 @@ def _draw_tab_output(
     sub_sharp.operator("retop.reset_sharp_edges", icon='LOOP_BACK')
     body.prop(state, "mirror_source_collections")
     body.operator("retop.reread_patches", icon='FILE_REFRESH')
+    body.operator("retop.relink_results", icon='LINKED')
     row = body.row(align=True)
     row.operator("retop.copy_retopology", text="Copy", icon='COPYDOWN')
     row.operator("retop.paste_retopology", text="Paste", icon='PASTEDOWN')
@@ -880,6 +883,13 @@ def _draw_tab_bridge(
         # Informs, never alerts: untested is not broken.
         warn.label(text="Bridge version", icon='INFO')
         for line in _wrapped(note):
+            warn.label(text=line)
+
+    if getattr(context.scene, "prop_plasticity_list_only_visible", False):
+        warn = body.box().column(align=True)
+        warn.label(text="Only visible is on", icon='INFO')
+        for line in _wrapped("Refresh removes the objects hidden in Plasticity. Their "
+                             "retopology stays and links again when they come back."):
             warn.label(text=line)
 
     body.separator()

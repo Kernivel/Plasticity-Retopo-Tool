@@ -16,10 +16,14 @@ Committed geometry is written to a second object named **`<Source>_Retop`**,
 filed under a `Retop` collection that mirrors the Inbox hierarchy the bridge
 built.
 
-!!! warning "The object's name is the link"
+If a Refresh renames the CAD object, its retopology is renamed with it.
 
-    Everything resolves through `<Source>_Retop`. Rename or re-import the CAD
-    object and its retopology becomes unreachable.
+!!! warning "Only visible"
+
+    If "Only visible" is on in the Plasticity Bridge plugin, a Refresh removes
+    the objects hidden in Plasticity. Their retopology stays in Blender. It is
+    linked again when a Refresh brings the objects back. Patches made of several
+    surfaces are split back into single surfaces.
 
 ## Starting density
 

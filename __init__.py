@@ -3,7 +3,7 @@ bl_info = {
     "author": "",
     # Must match version.ADDON_VERSION, by hand.
     # scripts/build_zip.py refuses to build when they disagree.
-    "version": (0, 94, 0),
+    "version": (0, 95, 0),
     "blender": (4, 2, 0),
     "location": "View3D > N-panel > Retop",
     "description": "Patch-based retopology assistant for meshes imported via the Plasticity bridge",
@@ -21,6 +21,7 @@ from . import cad_display
 from . import state
 from . import mesh_build
 from . import patchprep
+from . import relink
 from . import sidematch
 from . import keymap
 from . import tweak

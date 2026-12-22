@@ -15,6 +15,7 @@ from . import keymap
 from . import mesh_build
 from . import overlay
 from . import patchprep
+from . import relink
 from . import sidematch
 from . import state as state_mod
 from . import transfer
@@ -2158,7 +2159,7 @@ class RETOP_OT_session(bpy.types.Operator):
     _hover_spans = None
     _hover_committed = False
     _hover_ngon = False
-    # (object name, source signature) last seen by `_watch_source`.
+    # (Plasticity id, source signature) last seen by `_watch_source`.
     _watched_source = None
     _timer = None
     _last_phase = ""  # what the modal last set its cursor and status for
@@ -2796,7 +2797,8 @@ class RETOP_OT_session(bpy.types.Operator):
         # Every 0.1 s: a recent fingerprint will do. A change shows up through
         # the depsgraph, or within `patch_data.FINGERPRINT_TTL`.
         with patch_data.fast_fingerprints():
-            watched = (obj.name, mesh_build.source_signature(obj.data))
+            # By Plasticity id: a Refresh can rename the object.
+            watched = (mesh_build.source_key(obj) or obj.name, mesh_build.source_signature(obj.data))
         previous = self._watched_source
         self._watched_source = watched
         if previous is None or previous[0] != watched[0] or previous == watched:
@@ -3793,6 +3795,26 @@ def _copy_paste_allowed(context: bpy.types.Context) -> bool:
             and not (state.session_phase == 'ADJUST' and session_is_running()))
 
 
+class RETOP_OT_relink_results(bpy.types.Operator):
+    """Rename every retopology after the CAD object it sits on."""
+    bl_idname = "retop.relink_results"
+    bl_label = "Relink Retopologies"
+    bl_description = ("Rename every retopology after the Plasticity object it belongs to. Runs by "
+                      "itself after a Refresh. Use it after moving a duplicated retopology")
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return context.mode == 'OBJECT'
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        renamed = relink.relink_results(context, force=True)
+        push_undo("Retop: relink retopologies")
+        self.report({'INFO'}, f"Relinked {len(renamed)} retopology mesh(es)" if renamed
+                    else "Every retopology already has the right name")
+        return {'FINISHED'}
+
+
 class RETOP_OT_copy_retopology(bpy.types.Operator):
     """Remember the selected object's retopology, to paste on look-alikes."""
     bl_idname = "retop.copy_retopology"
@@ -4543,6 +4565,8 @@ def _on_undo_redo(
 
     # Undo swaps datablocks: no reused fingerprint survives it.
     patch_data.touch_all()
+    # It may have gone back to before a relink.
+    relink.schedule()
 
     state = getattr(scene, "plasticity_retop", None)
     if state is None:
@@ -4585,6 +4609,8 @@ def _on_load_post(_path: str = "") -> None:
     overlay.debug_hover = None
     patch_data.touch_all()
     state_mod.migrate_all_scenes()
+    relink.reset()
+    relink.schedule()
     sync_patch_hover()
 
 
@@ -4606,6 +4632,9 @@ def _on_depsgraph_update(
             data = datablock.original.data
             if data is not None:
                 patch_data.touch(data.name)
+            if "plasticity_id" in datablock.original:
+                # A bridge refresh: it may have renamed the sources.
+                relink.schedule()
 
 
 _HANDLERS = (
@@ -4655,6 +4684,7 @@ CLASSES = (
     RETOP_OT_mirror,
     RETOP_OT_apply_mirror,
     RETOP_OT_reread_patches,
+    RETOP_OT_relink_results,
     RETOP_OT_copy_retopology,
     RETOP_OT_paste_retopology,
     RETOP_OT_toggle_see_through,
@@ -4727,6 +4757,8 @@ def register() -> None:
     # Never trust the flag after a reload.
     RETOP_OT_patch_hover.running = False
     sync_patch_hover()
+    relink.reset()
+    relink.schedule()
 
 
 def unregister() -> None:
@@ -4737,6 +4769,7 @@ def unregister() -> None:
     RETOP_OT_patch_hover.running = False
     _unregister_keymaps()
     _unregister_handlers()
+    relink.cancel()
     for cls in reversed(CLASSES):
         # Tolerant: a failed registration unwinds through here.
         try:

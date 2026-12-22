@@ -181,6 +181,7 @@ vertex with two outgoing boundary half-edges keeps both.
 | `keymap.py` | keybind declarations and live-item lookup; a leaf |
 | `prefs.py` | addon preferences: Blender's own keymap rows |
 | `tweak.py` | the Edit Mode round trip |
+| `relink.py` | renaming results after their source when a Refresh renames or recreates it |
 | `transfer.py` | copying a retopology onto an object of the same shape |
 | `operators.py` | the session modal and every operator |
 | `overlay.py` | draw handlers: hints, dots, side highlight, CAD lines |
@@ -398,8 +399,8 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   exit except commit goes through `restore_reedit_removal`; commit through
   `keep_reedit_removal`. A new face-id layer stamps `NO_PATCH` on existing
   faces.
-- **Everything resolves through `<Source>_Retop`.** Renaming the source orphans
-  its retopology; `orphan_result_objects` reports it.
+- **Everything resolves through `<Source>_Retop`.** `relink.py` keeps those names
+  right; `orphan_result_objects` reports a result whose source is away.
 
 ### Patch tracking
 
@@ -432,6 +433,31 @@ so is `generators/ngon.py` (a mode, `state.ngon_mode`).
   It is rewritten only when it comes back with as many surfaces as it had.
   Details survive only when anchors found the surfaces.
 - `tests/test_reconcile.py`.
+
+### Following renamed objects (`relink.py`)
+
+The bridge renames objects on every Refresh: bodies sharing a Plasticity name
+get their `.001` in arrival order, and "Only visible" deletes the hidden ones,
+then recreates them. A name can end up on another object.
+
+- **The Plasticity id is the link, the name follows it.** `SOURCE_KEY_PROP`
+  (`filename:plasticity_id`) is stamped by `ensure_result_object` and by every
+  pass. `relink_results` renames the results, so every reader keeps resolving
+  by name.
+- **Order of trust** (`_claims`): the stamp, the name when the geometry agrees
+  (`FIT_ON`), the position alone (`FIT_ON` and `FIT_BOX`), the name when the
+  geometry is only close (`FIT_LOOSE`). A result matching nothing is left alone.
+- **A waiting result never sits on another object's name.** It is renamed with
+  a `.001` suffix, keeps its stamp and is reported.
+- **It runs from a timer** (`relink.schedule`), after a geometry update of an
+  object with a `plasticity_id`, an undo, a load or a registration. It costs
+  nothing while no name or id changed (`_seen`). It pushes no undo step: a push
+  after an undo would discard the redo.
+- **A rename is followed in the scene state** (`_follow_in_state`), the re-edit
+  snapshot's target included. `_watch_source` compares ids, not names.
+- A composite is stored on the source mesh, so it is lost when the bridge
+  deletes the object.
+- `tests/test_relink.py`.
 
 ### Datablocks and undo
 
