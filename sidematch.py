@@ -40,7 +40,7 @@ class SideReference:
     """
 
     __slots__ = ("index", "loop", "in_loop", "group", "grouped", "points", "match_points",
-                 "neighbours", "reason", "strict_points",
+                 "neighbours", "reason", "strict_points", "corner_points",
                  "match_world", "applied", "applied_points",
                  "outvoted", "tied_points", "tied_key", "joined")
 
@@ -56,6 +56,7 @@ class SideReference:
         strict_points: "list[mathutils.Vector] | None" = None,
         match_world: "list[mathutils.Vector] | None" = None,
         joined: bool = False,
+        corner_points: "list[mathutils.Vector] | None" = None,
     ) -> None:
         # Whether this side only continues the one before it through a
         # junction: grouped with it by default (`group_numbers`).
@@ -72,6 +73,9 @@ class SideReference:
         # What automatic matching may take: found without the margin.
         # `match_points` is the generous answer, for a pinned side.
         self.strict_points = strict_points
+        # `strict_points`, or the same with this side's corners added where the
+        # neighbour's row runs past them. For an n-gon only.
+        self.corner_points = corner_points
         # This side's 0-based group within its loop. Set by
         # `build_side_references`.
         self.group = in_loop
@@ -182,6 +186,10 @@ def build_side_references(
                 merge=strict, rivals=rivals, partial=True)
             strict_points, _strict_reason = mesh_build.match_side_to_points(
                 pool, side, strict, merge=strict, rivals=rivals)
+            corner_points = strict_points
+            if corner_points is None and match_points is not None:
+                corner_points, _corner_reason = mesh_build.match_side_to_points(
+                    pool, side, strict, merge=strict, rivals=rivals, past_corners=True)
             if not pool:
                 reason = _empty_pool_reason(neighbours, committed, face_id)
             references.append(SideReference(
@@ -193,6 +201,7 @@ def build_side_references(
                 strict_points=strict_points,
                 match_world=[matrix @ point for point in (match_points or ())],
                 joined=joined_of_side[side_i],
+                corner_points=corner_points,
             ))
             index += 1
 
@@ -658,9 +667,12 @@ def span_key_for(generator_name: str, reference: SideReference) -> str:
         # (`patchprep.allocate_group_segments`), so it is keyed per side.
         # "sub:", never "side:": an N-Side keys its groups "side:<position>".
         return f"sub:{reference.index}"
-    if generator_name in (constants.NGON, constants.NSIDE):
-        # A count per side. For an N-Side the spoke allocation settles any
-        # disagreement.
+    if generator_name == constants.NGON:
+        # The flat index, never the position in the loop: a hole's first side
+        # would collide with the outline's.
+        return f"side:{reference.index}"
+    if generator_name == constants.NSIDE:
+        # A count per side. The spoke allocation settles any disagreement.
         return f"side:{position}"
     if generator_name == constants.RING:
         # Keyed per loop: both rims can be matched if they agree on the count
@@ -683,12 +695,14 @@ def span_base(key: str) -> str:
 
 
 def _match_candidates(
-    state: "state_mod.RetopPatchState", references: list[SideReference]
+    state: "state_mod.RetopPatchState", references: list[SideReference],
+    generator_name: str,
 ) -> "list[tuple[SideReference, list[mathutils.Vector], bool]]":
     """Every side that wants to be matched, with the points it would take.
 
     A pin uses the generous margin. Automatic matching takes only the exact
-    answer.
+    answer. An n-gon also takes `corner_points`: its sides share no span, so
+    the added corners cost no other side anything.
     """
     pins = side_override_map(state)
     automatic = state.auto_match_neighbours
@@ -701,7 +715,8 @@ def _match_candidates(
         if kind == PIN_NEIGHBOUR:
             points = reference.match_points
         elif automatic and reference.available:
-            points = reference.strict_points
+            points = (reference.corner_points if generator_name == constants.NGON
+                      else reference.strict_points)
         else:
             continue
         if points and len(points) >= 2:
@@ -757,7 +772,7 @@ def collect_side_matches(
     """
     state = context.scene.plasticity_retop
     return _winning_matches(
-        _match_candidates(state, active_sides()), generator_name)
+        _match_candidates(state, active_sides(), generator_name), generator_name)
 
 
 def _honours(

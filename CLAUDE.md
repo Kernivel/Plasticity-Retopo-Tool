@@ -670,6 +670,11 @@ takes Esc. Hit-testing is in screen space (`nearest_side_to_cursor`).
   `_complete_closed_side`): the neighbour's vertices where it reaches, its own
   spacing elsewhere. `MAX_MATCHED_SEGMENTS` is a backstop.
   `tests/test_partial_match.py`.
+- **An n-gon also matches a row that runs past its corners**
+  (`past_corners=True`, `SideReference.corner_points`), unasked: a ring's rim
+  rarely has a vertex on the n-gon's corner. Only the two corners are added.
+  If a vertex would have to be invented, it is refused. Not for grids, whose
+  spans are shared. `tests/test_partial_match.py`.
 - **Closed sides**: one endpoint, gaps measured as arc length, coverage judged
   by the largest gap against the others (`CLOSED_SIDE_GAP_RATIO`). The match is
   rotated to the nearest point and the side's corner id dropped
@@ -687,7 +692,9 @@ takes Esc. Hit-testing is in screen space (`nearest_side_to_cursor`).
 - **Exclude the patch being generated**: `build_side_references` takes the
   face id explicitly.
 - **One count per span key.** `sidematch.span_key_for` names the span a side
-  drives (per side for n-gon and N-Side, per loop for a ring);
+  drives (per side for n-gon and N-Side, per loop for a ring). An n-gon uses
+  the flat side index: the position in the loop makes a hole's first side
+  collide with the outline's (`tests/test_multi_hole.py`).
   `_winning_matches` keeps a pin over an automatic match, then the denser one.
   Losers keep the CAD boundary; `state.match_conflicts` counts them. Equal
   counts are not a conflict: the loser gets `tied_points` (with `tied_key`)

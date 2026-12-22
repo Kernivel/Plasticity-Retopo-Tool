@@ -211,6 +211,25 @@ check("and says why", "holes" in state.generator_note, state.generator_note)
 bpy.ops.retop.clear_preview()
 pr.operators.end_session(bpy.context)
 
+# --- a match on a hole never costs one on the outline -----------------------
+#
+# Every loop has a first side. Each one keeps its own match, whatever the
+# others' counts.
+
+def matched_side(index, loop, in_loop, segments):
+    points = [mathutils.Vector((i / segments, loop, 0.0)) for i in range(segments + 1)]
+    return pr.sidematch.SideReference(index, loop, in_loop, points, points, [1],
+                                      strict_points=points, corner_points=points)
+
+
+loop_sides = [matched_side(0, 0, 0, 4), matched_side(1, 0, 1, 2),
+              matched_side(2, 1, 0, 8), matched_side(3, 2, 0, 6)]
+candidates = pr.sidematch._match_candidates(state, loop_sides, pr.constants.NGON)
+winners, losers = pr.sidematch._winning_matches(candidates, pr.constants.NGON)
+check("the first side of the outline and of both holes all keep their match",
+      len(winners) == 4 and not losers,
+      f"{sorted(winners)} / lost {[side.index for side in losers]}")
+
 print()
 if FAILURES:
     print(f"=== {len(FAILURES)} FAILURE(S): {FAILURES}")

@@ -120,6 +120,10 @@ so a match is not free to move them. And it is only offered on a side you
 margin, because how to divide the rest of a side is a decision rather than
 something to do to every side of every patch you hover past.
 
+An **N-gon** has one exception. When the neighbour's row simply runs past the
+side's corners, the side is matched without a click. Its vertices are kept and
+only the two corners are added.
+
 ## Copying a patch's density
 
 Matching and propagation both work across a *shared boundary*: two patches that

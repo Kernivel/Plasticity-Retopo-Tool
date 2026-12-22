@@ -147,6 +147,29 @@ check("a fully covered side matches the same way with partial on or off",
       strict is not None and loose is not None and len(strict) == len(loose),
       f"{strict and len(strict)} vs {loose and len(loose)}")
 
+# ===========================================================================
+# A neighbour running past the side's corners: only the corners are added
+# ===========================================================================
+# What an n-gon takes unasked (`SideReference.corner_points`).
+past = [V((0.15, 0.0, 0.0)), V((0.4, 0.0, 0.0)), V((0.65, 0.0, 0.0)), V((0.9, 0.0, 0.0))]
+corners, reason = pr.mesh_build.match_side_to_points(past, line, tolerance,
+                                                     merge=tolerance, past_corners=True)
+check("a row running past both corners is taken, with the two corners added",
+      corners is not None and [round(p.x, 3) for p in corners]
+      == [0.0, 0.15, 0.4, 0.65, 0.9, 1.0],
+      corners and [round(p.x, 3) for p in corners])
+corners, reason = pr.mesh_build.match_side_to_points(middle, line, tolerance,
+                                                     merge=tolerance, past_corners=True)
+check("a neighbour that really stops short is still refused",
+      corners is None and "stops short" in reason, reason)
+
+line_side = pr.sidematch.SideReference(0, 0, 0, line, past, [1], corner_points=past)
+state = bpy.context.scene.plasticity_retop
+check("an n-gon takes it unasked",
+      len(pr.sidematch._match_candidates(state, [line_side], pr.constants.NGON)) == 1)
+check("a grid does not: its spans are shared",
+      not pr.sidematch._match_candidates(state, [line_side], pr.constants.QUAD))
+
 print()
 if FAILURES:
     print(f"=== {len(FAILURES)} FAILURE(S): {FAILURES}")

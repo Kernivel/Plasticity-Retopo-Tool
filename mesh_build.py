@@ -2444,6 +2444,7 @@ def match_side_to_points(
     merge: float | None = None,
     rivals: "list[list[mathutils.Vector]] | None" = None,
     partial: bool = False,
+    past_corners: bool = False,
 ) -> tuple[list[mathutils.Vector] | None, str]:
     """Which of `pool` lie along this side, in order, or (None, reason).
 
@@ -2456,6 +2457,9 @@ def match_side_to_points(
     - `partial`: a neighbour covering part of the side is completed at its own
       spacing, along this side's polyline. Never match a count over a partial
       cover.
+    - `past_corners`: accept a neighbour whose row runs on past this side's
+      corners without a vertex there. Only the two corners are added, never a
+      point the neighbour does not have.
 
     `reason` says which check refused.
     """
@@ -2515,10 +2519,15 @@ def match_side_to_points(
     short_start = (ordered[0] - side_points[0]).length > tolerance
     short_end = (ordered[-1] - side_points[-1]).length > tolerance
     if short_start or short_end:
-        if not partial:
-            return None, ("neighbour stops short of this side's start"
-                          if short_start else "neighbour stops short of this side's end")
-        return _complete_open_side(ordered, side_points, tolerance)
+        refusal = ("neighbour stops short of this side's start"
+                   if short_start else "neighbour stops short of this side's end")
+        if not partial and not past_corners:
+            return None, refusal
+        completed, reason = _complete_open_side(ordered, side_points, tolerance)
+        if (not partial and completed is not None
+                and len(completed) > len(ordered) + short_start + short_end):
+            return None, refusal
+        return completed, reason
 
     return ordered, ""
 
