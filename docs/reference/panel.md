@@ -39,6 +39,7 @@ How a new patch is cut and filled. Three sections: **Patch Settings**,
 | **Boundary Weld Distance** | 0.1 mm | How close two boundary points must be to weld. Only boundary-flagged vertices are considered |
 | **Match Committed Neighbours** | on | Apply [side matching](../guide/matching.md) automatically |
 | **Match Margin** | 2% | Extra reach for a side you *pointed at*. Automatic matching never uses it |
+| **Reuse Recent Spans** | on | Start a new patch with the spans of a similar recent one. See [patch caching](../guide/patch-caching.md) |
 | **Start Patches as N-gons** | off | Open every new patch in n-gon mode |
 | **N-gon Detail Angle** | 20° | Turn accumulated between kept boundary vertices |
 | **N-gon Flatness Tolerance** | 5° | How far from flat a patch may be and still take an n-gon |
@@ -81,6 +82,7 @@ The committed mesh: symmetry, shading, collections.
 | **Mirror Inbox Collections** | on | File `<Object>_Retop` under a `Retop` tree mirroring the bridge's Inbox hierarchy |
 | **Re-read Patches** | | For faces made outside the addon, by an applied modifier or a duplicate |
 | **Relink Retopologies** | | Rename every `<Object>_Retop` after the Plasticity object it belongs to. This is done automatically after a Refresh |
+| **Copy / Paste** | | [Copy the retopology](../guide/patch-copy.md) of an object onto others with the same shape |
 
 Shading is re-applied after **every** commit and every delete, not just the
 first. Sharpness is a property of the border *between* patches, so a new

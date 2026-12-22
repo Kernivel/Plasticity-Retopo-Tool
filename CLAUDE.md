@@ -84,6 +84,9 @@ properties.
 
 ## Writing the docs (`docs/`)
 
+**Read `DOCS_STYLE.md` before writing or editing a page.** It holds Hugo's
+writing style, with before/after examples. It wins over the list below.
+
 MkDocs, `readthedocs` theme. `.github/workflows/docs.yml` publishes on a push
 to `main` touching `docs/`, `mkdocs.yml` or `requirements-docs.txt`. A new page
 must be added to `nav` in `mkdocs.yml`. Check before pushing:

@@ -31,6 +31,8 @@ opens the page. They are also under
 |---|---|
 | Click | Pick a surface — again on a done one to re-edit it |
 | Right click | Commit the hovered patch as previewed |
+| <kbd>Ctrl</kbd> + <kbd>C</kbd> | [Copy the retopology](../guide/patch-copy.md) of the object |
+| <kbd>Ctrl</kbd> + <kbd>V</kbd> | Paste it onto the selected objects |
 | <kbd>Tab</kbd> | Hand-edit the mesh |
 | <kbd>Esc</kbd> | Leave the object |
 

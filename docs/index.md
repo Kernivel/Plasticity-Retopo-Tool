@@ -31,17 +31,15 @@ meshes. The keybinds are re-mappable in the plugin settings.
 - [**How it works**](how-it-works/index.md) – the whole pipeline, from hovering a surface to committing it.
 - [**Keymap**](reference/keymap.md) – every binding, and where to remap it.
 
-## What it is not
-
 !!! note "Independent project"
 
     Plasticity Retop is not affiliated with [Plasticity](https://www.plasticity.xyz/)
     or with the [plasticity-blender-addon](https://github.com/nkallen/plasticity-blender-addon)
-    bridge. It reads what the bridge writes; it never talks to Plasticity itself.
+    bridge.
 
     It is inspired by the Maya/Blender *Retop Tool* (MayaMatters) and is an
     independent implementation of that idea.
 
 **Plasticity does not have to be running.** The bridge is needed once, at import
-time. After that the mesh carries everything this addon reads, and you can retop
-a file on a machine that has never seen Plasticity.
+time. If you make edits to your model in Plasticity, you need to re-import it in Blender.
+This can be done using the "Refresh" button in the Plasticity Bridge plugin.

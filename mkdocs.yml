@@ -56,6 +56,8 @@ nav:
       - Complex cases help: guide/complexcases.md
   - Tools:
       - Neighbour Matching: guide/matching.md
+      - Patch Caching: guide/patch-caching.md
+      - Patch Copy: guide/patch-copy.md
       - Multi Surfaces: guide/multi-surface.md
       - Flat N-gon: guide/ngon.md
       - Symmetry: guide/symmetry.md

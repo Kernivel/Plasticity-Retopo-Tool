@@ -1,9 +1,7 @@
 # How it works
 
-This section follows one patch from the moment you hover a surface to the moment
-its quads land in `<Source>_Retop`. It is the reference for *why* the addon did
-what it did — which is what you need before changing a span, a corner threshold
-or a match and expecting a particular result.
+This section follows one patch from its creation to the commit step.
+Patches are committed using the original mesh name with the _Retop suffix -> `<Source>_Retop`
 
 The [Guide](../guide/matching.md) says what to press. This says what happens
 when you press it.
