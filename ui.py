@@ -189,6 +189,15 @@ def _draw_warnings(
         info.operator("retop.session", text=f"Retop {source.name}", icon='PLAY')
         return
 
+    if obj in mesh_build.empty_result_objects():
+        info = layout.box().column(align=True)
+        info.label(text=f"'{obj.name}' is empty", icon='INFO')
+        for line in _wrapped("It holds no retopology and belongs to no object. "
+                             "It can be removed."):
+            info.label(text=line)
+        info.operator("retop.remove_empty_results", icon='TRASH')
+        return
+
     # No patch data on the mesh: it cannot be retopped.
     warn = layout.box().column()
     warn.alert = True

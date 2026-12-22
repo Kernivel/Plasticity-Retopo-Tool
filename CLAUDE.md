@@ -455,6 +455,9 @@ then recreates them. A name can end up on another object.
   after an undo would discard the redo.
 - **A rename is followed in the scene state** (`_follow_in_state`), the re-edit
   snapshot's target included. `_watch_source` compares ids, not names.
+- **An empty result with no source is never renamed or deleted by a pass.** The
+  panel says it is empty; `retop.remove_empty_results` deletes them on a click,
+  never a mesh with a face.
 - A composite is stored on the source mesh, so it is lost when the bridge
   deletes the object.
 - `tests/test_relink.py`.

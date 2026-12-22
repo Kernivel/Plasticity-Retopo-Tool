@@ -7,8 +7,8 @@ import os
 import re
 import time
 
-ADDON_VERSION = "0.95.0"
-BUILD_ID = "2026-12-22-a"
+ADDON_VERSION = "0.95.1"
+BUILD_ID = "2026-12-22-b"
 
 _VERSION_RE = re.compile(
     r'^(ADDON_VERSION|BUILD_ID)\s*=\s*"([^"]*)"', re.MULTILINE)

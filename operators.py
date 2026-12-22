@@ -3815,6 +3815,30 @@ class RETOP_OT_relink_results(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class RETOP_OT_remove_empty_results(bpy.types.Operator):
+    """Delete the results that hold no face and belong to no object."""
+    bl_idname = "retop.remove_empty_results"
+    bl_label = "Remove Empty Retopologies"
+    bl_description = ("Delete the retopology meshes that hold no face and belong to no object. "
+                      "A mesh with at least one face is never deleted")
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return context.mode == 'OBJECT' and bool(mesh_build.empty_result_objects())
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        empty = mesh_build.empty_result_objects()
+        for obj in empty:
+            mesh = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            if mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+        push_undo("Retop: remove empty retopologies")
+        self.report({'INFO'}, f"Removed {len(empty)} empty retopology mesh(es)")
+        return {'FINISHED'}
+
+
 class RETOP_OT_copy_retopology(bpy.types.Operator):
     """Remember the selected object's retopology, to paste on look-alikes."""
     bl_idname = "retop.copy_retopology"
@@ -4685,6 +4709,7 @@ CLASSES = (
     RETOP_OT_apply_mirror,
     RETOP_OT_reread_patches,
     RETOP_OT_relink_results,
+    RETOP_OT_remove_empty_results,
     RETOP_OT_copy_retopology,
     RETOP_OT_paste_retopology,
     RETOP_OT_toggle_see_through,

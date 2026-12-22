@@ -1763,6 +1763,13 @@ def orphan_result_objects(context: bpy.types.Context) -> list[bpy.types.Object]:
             if source_object_for_result(o) is None and len(o.data.polygons) > 0]
 
 
+def empty_result_objects() -> list[bpy.types.Object]:
+    """Results with no face and no source: left by a session on an object the
+    bridge has renamed since."""
+    return [o for o in all_result_objects()
+            if len(o.data.polygons) == 0 and source_object_for_result(o) is None]
+
+
 def refresh_result_appearance(context: bpy.types.Context) -> None:
     """Apply the right look to every result mesh:
 

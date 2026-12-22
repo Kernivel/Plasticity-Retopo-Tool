@@ -155,6 +155,18 @@ swap_names(c, d)
 bpy.ops.retop.relink_results()
 check("the button relinks", linked(rc, c) and linked(copy, d))
 
+# --- empty leftovers -----------------------------------------------------------
+empty = bpy.data.objects.new("Rail.001_Retop", bpy.data.meshes.new("Rail.001_Retop"))
+mb.get_or_create_collection(context).objects.link(empty)
+fresh = bpy.data.objects.new("Screw.009_Retop", bpy.data.meshes.new("Screw.009_Retop"))
+mb.get_or_create_collection(context).objects.link(fresh)
+kept = source("Screw.009", 12, 300)
+before = set(o.name for o in mb.all_result_objects())
+bpy.ops.retop.remove_empty_results()
+check("only the empty result with no source is removed",
+      before - set(o.name for o in mb.all_result_objects()) == {"Rail.001_Retop"})
+check("an orphan with faces is kept", "Gone_Retop" in bpy.data.objects)
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILURE(S): {FAILURES}")
