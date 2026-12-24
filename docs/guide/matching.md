@@ -72,6 +72,8 @@ This is useful when you want to apply the same density to different parts of a m
 and it will copy the U/V density to the other patch.
 <kbd>Ctrl</kbd>+**click** again on the source patch to swap the U/V direction.
 
+The copy only works between two patches of the same type, such as Quad to Quad.
+
 !!! warning "N-gons"
 
     An n-gon has no spans to copy.
