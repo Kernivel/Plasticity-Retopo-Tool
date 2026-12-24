@@ -19,6 +19,19 @@ Do not reword them.
   you need before changing a span, a corner threshold or a match and expecting
   a particular result."
 
+### Do not justify how the addon behaves
+
+Say what happens. Leave out why it was built that way, and how it resolves or
+stores things. That belongs in `how-it-works/`. Link to it in one line.
+
+- Before: "This page is the part you drive. For what happens underneath — the
+  pool a side is allowed to see, the order the spans and the matches are
+  resolved in — see..."
+- After: "Explanation of the algorithm is in:" followed by the link.
+- Cut: the note "Why not just copy the count".
+- Cut: "It works because the **generator** each patch was built by is recorded
+  at commit alongside its spans."
+
 ### Cut examples and reminders
 
 If the sentence is clear without it, drop the example. Do not remind the reader
@@ -39,6 +52,18 @@ Say what the user must do, or what they will find in Blender.
 - Added: "Patches are committed using the original mesh name with the _Retop
   suffix -> `<Source>_Retop`"
 
+### Condition first, then the action
+
+- "If you make edits..., you need to..."
+- "If a side refuses to match, even when manually selected, the most common
+  issue is..."
+
+### Give the benefit in one short sentence
+
+- "This skips repeated span tweaking on the same elements."
+- "This is useful when you want to apply the same density to different parts of
+  a model."
+
 ### Use plain, literal words
 
 No images, no storytelling.
@@ -58,13 +83,19 @@ No images, no storytelling.
 
 - **Open a tool page with what the tool does.** The first sentence can start
   with the verb. "Remembers the last few patches you committed."
-- **Give the benefit in one short sentence.** "This skips repeated span tweaking
-  on the same elements."
 - **Do not describe in text what the video already shows.** Keep the steps when
   the reader needs a key or a button to follow them.
 - **No heading for a single note.**
-- **Avoid negative headings.**
-- **Condition first, then the action.** "If you make edits..., you need to...".
+- **Avoid negative headings**, except when the section solves a problem. Then
+  name the problem the user sees. "A side may only match the faces it actually
+  borders" became "Missing matches on nearby patches".
+- **Replace the theory of a problem with its fix.** Give the likely cause, what
+  to do in Plasticity, then what to do in Blender.
+- **Do not describe feedback the user sees on screen**, such as hover colours,
+  outlines and tooltip text. Keep the colours that carry a status.
+- **One gesture, one sentence.** "Ctrl+click again on the source patch to swap
+  the U/V direction."
+- **Put a short limit in a warning box.** "An n-gon has no spans to copy."
 - **Name the exact button and where it is.** "the "Refresh" button in the
   Plasticity Bridge plugin".
 - **Show a naming rule with its pattern.** Text first, then `<Source>_Retop`.
